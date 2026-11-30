@@ -185,11 +185,18 @@
       </div>
     </div>
 
-    <!-- 1줄 가로 스크롤 서브 바: 회차 선택 + 시대별/오답 필터 칩 -->
+    <!-- 1줄 가로 스크롤 서브 바: 회차 선택 + 정렬 + 시대별/오답 필터 칩 -->
     <div class="bg-slate-50/95 border-t border-slate-200/80">
       <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
-        <select id="exam-switcher" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 shrink-0 max-w-[175px] sm:max-w-[240px] truncate">
+        <select id="exam-switcher" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 shrink-0 max-w-[165px] sm:max-w-[230px] truncate">
           <option value="default_81">제81회 한능검 심화</option>
+        </select>
+        <select id="exam-sort-select" title="업로드한 회차 목록 정렬" class="bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 focus:outline-none focus:border-indigo-500 shrink-0">
+          <option value="round_desc">↕ 회차 최신순</option>
+          <option value="round_asc">↕ 회차 오래된순</option>
+          <option value="recent">↕ 최근 사용순</option>
+          <option value="name_asc">↕ 이름순</option>
+          <option value="progress_asc">↕ 덜 푼 순</option>
         </select>
         <div class="h-4 w-px bg-slate-300 shrink-0"></div>
         <div id="era-filter-tabs" class="flex items-center gap-1.5 shrink-0"></div>
@@ -851,21 +858,15 @@
     }
 
     // =========================================================================
-    // 한능검 상수 및 제81회 심화 공식 프리셋
+    // 기본 상수 및 제81회 한국사능력검정시험(심화) 공식 프리셋
     // =========================================================================
     const CIRCLED_NUMS = ["①", "②", "③", "④", "⑤"];
     const ERAS = ["선사~고대", "고려", "조선", "개항기", "일제강점기", "현대사"];
     const DEFAULT_EXAM_ID = "default_81";
     const DEFAULT_EXAM_TITLE = "제81회 한국사능력검정시험 (심화)";
 
-    const DEFAULT_81_ANSWERS = [
-      4,5,4,2,3, 1,2,5,4,3, 2,5,2,2,4, 2,3,1,2,3, 2,5,1,1,3,
-      5,4,4,3,5, 5,4,5,1,1, 4,4,5,5,1, 3,3,1,3,3, 5,2,3,4,2
-    ];
-    const DEFAULT_81_POINTS = [
-      1,2,1,2,2, 2,3,3,2,2, 3,3,2,1,2, 2,2,1,2,2, 2,2,1,1,2,
-      3,2,2,3,2, 3,2,1,3,2, 1,2,1,2,1, 2,2,2,3,2, 2,2,2,3,2
-    ];
+    const DEFAULT_81_ANSWERS = "45423125432522423123251135443554511445513313352342".split("").map(Number);
+    const DEFAULT_81_POINTS = "12122233223321222122221123223232132121212223222232".split("").map(Number);
 
     function getDefault81Era(num) {
       if (num <= 10) return "선사~고대";
@@ -876,24 +877,22 @@
       return "현대사";
     }
 
-    function createDefault81Questions() {
-      return DEFAULT_81_ANSWERS.map((ans, idx) => {
-        const num = idx + 1;
-        const pts = DEFAULT_81_POINTS[idx] || 2;
-        return {
-          num,
-          era: getDefault81Era(num),
-          points: pts,
-          answer: ans,
-          answerMatched: true,
-          rawText: "",
-          fullQuestionCropUrl: null,
-          explanation: `제81회 공식 정답은 ${CIRCLED_NUMS[ans - 1]}번 (배점 ${pts}점)입니다.`
-        };
-      });
-    }
+    const DEFAULT_81_QUESTIONS = DEFAULT_81_ANSWERS.map((answer, idx) => {
+      const num = idx + 1;
+      const points = DEFAULT_81_POINTS[idx] || 2;
+      return {
+        num,
+        era: getDefault81Era(num),
+        points,
+        answer,
+        answerMatched: true,
+        rawText: "",
+        fullQuestionCropUrl: null,
+        explanation: `제81회 공식 정답표 기준 정답은 ${CIRCLED_NUMS[answer - 1]}번 (배점 ${points}점)입니다.`
+      };
+    });
 
-    // 멀티 시험 저장소 (기본 프리셋 updatedAt = 0 으로 클라우드 복원 시 덮어쓰기 방지)
+    // 멀티 회차 저장소 (초기 프리셋 updatedAt은 0으로 두어 클라우드 복원 시 덮어쓰기 방지)
     let library = {
       activeExamId: DEFAULT_EXAM_ID,
       updatedAt: 0,
@@ -901,8 +900,8 @@
         [DEFAULT_EXAM_ID]: {
           id: DEFAULT_EXAM_ID,
           title: DEFAULT_EXAM_TITLE,
-          questions: createDefault81Questions(),
-          userAnswers: new Array(50).fill(null),
+          questions: JSON.parse(JSON.stringify(DEFAULT_81_QUESTIONS)),
+          userAnswers: new Array(DEFAULT_81_QUESTIONS.length).fill(null),
           currentIndex: 0,
           aiOverallReview: "",
           aiOverallReviewMeta: null,
@@ -911,24 +910,37 @@
       }
     };
 
-    // 현재 활성 상태
+    // 현재 활성 시험 상태
     let state = {
       examId: DEFAULT_EXAM_ID,
       examTitle: DEFAULT_EXAM_TITLE,
       questions: library.exams[DEFAULT_EXAM_ID].questions,
       userAnswers: library.exams[DEFAULT_EXAM_ID].userAnswers,
       currentIndex: 0,
-      activeFilter: "all", // all | modern_focus | wrong_only | <era>
+      activeFilter: "all",
       showOMR: false,
       reviewFilter: "all"
     };
 
     // =========================================================================
-    // 로컬 설정 (GitHub Gist & AI API)
+    // 로컬 설정 (GitHub Gist & AI API & 목록 정렬)
     // =========================================================================
     const SYNC_STORAGE_KEY = "hng_github_gist_sync_config_v1";
     const GIST_FILENAME = "hanneunggeom_cbt_sync.json";
     let syncConfig = { token: "", gistId: "", autoSync: true, lastSyncedAt: null };
+
+    const EXAM_SORT_STORAGE_KEY = "hng_exam_sort_mode_v1";
+    let examSortMode = "round_desc";
+
+    function loadExamSortMode() {
+      try {
+        const s = localStorage.getItem(EXAM_SORT_STORAGE_KEY);
+        if (s) examSortMode = s;
+      } catch (_) {}
+    }
+    function saveExamSortMode() {
+      try { localStorage.setItem(EXAM_SORT_STORAGE_KEY, examSortMode); } catch (_) {}
+    }
 
     const AI_CONFIG_STORAGE_KEY = "hng_ai_provider_config_v1";
     const AI_PROVIDER_PRESETS = {
@@ -1093,6 +1105,7 @@
       importJsonInput: document.getElementById("import-json-input"),
       deleteExamBtn: document.getElementById("delete-exam-btn"),
       examSwitcher: document.getElementById("exam-switcher"),
+      examSortSelect: document.getElementById("exam-sort-select"),
       eraFilterTabs: document.getElementById("era-filter-tabs"),
       progressBar: document.getElementById("progress-bar"),
       toastBanner: document.getElementById("toast-banner"),
@@ -1383,13 +1396,58 @@
     // =========================================================================
     // 회차 스위처 & 시대/오답 필터 칩 렌더링
     // =========================================================================
+    function extractRoundNumber(title) {
+      const str = String(title || "");
+      const m1 = str.match(/제?\s*(\d{1,3})\s*회/);
+      if (m1) return parseInt(m1[1], 10);
+      const m2 = str.match(/(\d{1,3})/);
+      return m2 ? parseInt(m2[1], 10) : -1;
+    }
+
+    function getExamProgressRatio(exam) {
+      const total = exam.questions?.length || 0;
+      if (total === 0) return 0;
+      const solved = (exam.userAnswers || []).filter(v => v !== null).length;
+      return solved / total;
+    }
+
+    function getSortedExamList() {
+      const list = Object.values(library.exams);
+      return list.sort((a, b) => {
+        const rA = extractRoundNumber(a.title);
+        const rB = extractRoundNumber(b.title);
+
+        if (examSortMode === "round_desc") {
+          if (rA !== rB) return rB - rA;
+          return String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric: true });
+        }
+        if (examSortMode === "round_asc") {
+          const normA = rA === -1 ? 9999 : rA;
+          const normB = rB === -1 ? 9999 : rB;
+          if (normA !== normB) return normA - normB;
+          return String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric: true });
+        }
+        if (examSortMode === "recent") {
+          const tDiff = (b.updatedAt || 0) - (a.updatedAt || 0);
+          if (tDiff !== 0) return tDiff;
+          return rB - rA;
+        }
+        if (examSortMode === "name_asc") {
+          return String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric: true });
+        }
+        if (examSortMode === "progress_asc") {
+          const pDiff = getExamProgressRatio(a) - getExamProgressRatio(b);
+          if (pDiff !== 0) return pDiff;
+          return rB - rA;
+        }
+        return rB - rA;
+      });
+    }
+
     function renderExamSwitcher() {
       els.examSwitcher.innerHTML = "";
-      const list = Object.values(library.exams).sort((a, b) => {
-        if (a.id === DEFAULT_EXAM_ID) return -1;
-        if (b.id === DEFAULT_EXAM_ID) return 1;
-        return (b.updatedAt || 0) - (a.updatedAt || 0);
-      });
+      if (els.examSortSelect) els.examSortSelect.value = examSortMode;
+      const list = getSortedExamList();
       list.forEach(exam => {
         const opt = document.createElement("option");
         opt.value = exam.id;
@@ -3448,6 +3506,13 @@ ${ptLines}
     els.resultBatchAbortBtn.addEventListener("click", () => { if (activeBatchAbort) activeBatchAbort.abort(); });
 
     els.examSwitcher.addEventListener("change", (e) => activateExam(e.target.value, true));
+    els.examSortSelect.addEventListener("change", (e) => {
+      examSortMode = e.target.value || "round_desc";
+      saveExamSortMode();
+      renderExamSwitcher();
+      const label = els.examSortSelect.options[els.examSortSelect.selectedIndex]?.textContent?.replace(/^↕\s*/, "") || "";
+      showToast(`회차 목록을 [${label}]으로 정렬했습니다.`, "info");
+    });
     els.deleteExamBtn.addEventListener("click", async () => {
       if (state.examId === DEFAULT_EXAM_ID) return;
       delete library.exams[state.examId];
@@ -3538,6 +3603,7 @@ ${ptLines}
     window.addEventListener("DOMContentLoaded", async () => {
       loadSyncConfig();
       loadAiConfig();
+      loadExamSortMode();
       updateStatusDots();
       renderExamSwitcher();
       renderEraFilterTabs();
