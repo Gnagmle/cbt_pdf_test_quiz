@@ -47,12 +47,22 @@
     /* 가로 스크롤 시대 필터 칩 스크롤바 숨김 */
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-    @keyframes slideUpSheet {
-      from { transform: translateY(100%); opacity: 0.6; }
-      to { transform: translateY(0); opacity: 1; }
+    @keyframes dropdownFadeDown {
+      from { opacity: 0; transform: translateY(-10px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
-    .animate-sheet-up {
-      animation: slideUpSheet 0.2s ease-out forwards;
+    @keyframes sheetSlideUp {
+      from { opacity: 0; transform: translateY(100%); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .tools-menu-anim {
+      animation: sheetSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @media (min-width: 640px) {
+      .tools-menu-anim {
+        transform-origin: top right;
+        animation: dropdownFadeDown 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
     }
     /* AI 마크다운 해설 렌더링 스타일 */
     .ai-markdown h1, .ai-markdown h2, .ai-markdown h3, .ai-markdown h4 {
@@ -190,7 +200,7 @@
 
   <!-- 통합 도구 메뉴 (데스크톱: 우측 상단 드롭다운 / 모바일: 하단 바텀 시트) -->
   <div id="tools-menu-backdrop" class="hidden fixed inset-0 z-40 bg-slate-900/40 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none">
-    <div id="tools-menu-panel" class="fixed inset-x-0 bottom-0 sm:inset-auto sm:top-16 sm:right-4 md:right-8 z-50 bg-white rounded-t-3xl sm:rounded-2xl sm:w-80 shadow-2xl border border-slate-200 overflow-hidden animate-sheet-up sm:animate-fade-in">
+    <div id="tools-menu-panel" class="fixed inset-x-0 bottom-0 sm:inset-auto sm:top-16 sm:right-4 md:right-8 z-50 bg-white rounded-t-3xl sm:rounded-2xl sm:w-80 shadow-2xl border border-slate-200 overflow-hidden tools-menu-anim">
       <!-- 모바일 드래그 핸들 & 헤더 -->
       <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
         <div class="flex items-center gap-2">
@@ -488,6 +498,68 @@
             <tbody id="era-stats-tbody" class="divide-y divide-slate-200 bg-white"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- AI 시험 총평 및 약점 분석 카드 -->
+      <div id="result-ai-eval-card" class="mb-7 rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/80 via-white to-violet-50/70 p-4 sm:p-5 shadow-2xs">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 mb-3.5 border-b border-indigo-200/70">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-indigo-600 text-white text-sm font-bold shrink-0 shadow-2xs">✨</span>
+            <div class="min-w-0">
+              <h3 class="text-sm sm:text-base font-extrabold text-indigo-950 leading-tight">AI 시험 총평 및 약점 분석</h3>
+              <p id="ai-eval-meta" class="text-[11px] text-indigo-600 truncate mt-0.5">시대별·배점별 득점 패턴과 오답 목록을 바탕으로 맞춤 학습 전략을 진단합니다.</p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600 cursor-pointer select-none hover:bg-slate-50 transition">
+              <input id="ai-auto-eval-checkbox" type="checkbox" class="w-3.5 h-3.5 accent-indigo-600 rounded" />
+              <span>시험 완료 시 자동 생성</span>
+            </label>
+            <button id="ai-eval-generate-btn" type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition">
+              ✨ AI 총평 분석하기
+            </button>
+            <button id="ai-eval-copy-btn" type="button" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 transition">
+              복사
+            </button>
+            <button id="ai-eval-delete-btn" type="button" class="hidden px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 transition">
+              삭제
+            </button>
+          </div>
+        </div>
+
+        <!-- 빈 상태 안내 -->
+        <div id="ai-eval-empty-box" class="py-3 text-center text-xs sm:text-sm text-slate-500 leading-relaxed">
+          상단의 <strong>[✨ AI 총평 분석하기]</strong> 버튼을 누르면 설정된 AI 모델이 현재 성적과 오답 패턴을 분석해<br class="hidden sm:inline" />
+          <strong>급수 진단 · 시대/배점별 약점 · 단기 점수 상승 복습 전략</strong>을 작성해 드립니다.
+        </div>
+
+        <!-- 로딩 상태 -->
+        <div id="ai-eval-loading-box" class="hidden py-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 text-sm font-semibold text-indigo-800">
+              <svg class="w-4 h-4 animate-spin text-indigo-600 shrink-0" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+              </svg>
+              <span id="ai-eval-loading-text">AI가 시험 결과를 종합 분석하고 있습니다...</span>
+            </div>
+            <button id="ai-eval-abort-btn" type="button" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition">
+              중단
+            </button>
+          </div>
+          <div class="space-y-2 animate-pulse">
+            <div class="h-3 bg-indigo-200/70 rounded w-1/3"></div>
+            <div class="h-3 bg-indigo-100 rounded w-full"></div>
+            <div class="h-3 bg-indigo-100 rounded w-5/6"></div>
+            <div class="h-3 bg-indigo-100 rounded w-2/3"></div>
+          </div>
+        </div>
+
+        <!-- 오류 표시 -->
+        <div id="ai-eval-error-box" class="hidden p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800 leading-relaxed"></div>
+
+        <!-- 마크다운 총평 결과 -->
+        <div id="ai-eval-content" class="hidden ai-markdown text-sm text-slate-800"></div>
       </div>
 
       <!-- 결과 화면 AI 해설 일괄 생성 -->
@@ -867,6 +939,8 @@
           questions: createDefault81Questions(),
           userAnswers: new Array(50).fill(null),
           currentIndex: 0,
+          aiOverallReview: "",
+          aiOverallReviewMeta: null,
           updatedAt: Date.now()
         }
       }
@@ -878,7 +952,9 @@
       questions: library.exams[DEFAULT_EXAM_ID].questions,
       currentIndex: 0,
       userAnswers: library.exams[DEFAULT_EXAM_ID].userAnswers,
-      activeFilter: "all", // 'all', 'modern_focus', or one of ERAS
+      aiOverallReview: "",
+      aiOverallReviewMeta: null,
+      activeFilter: "all", // 'all', 'modern_focus', 'wrong_only', or one of ERAS
       showOMR: false,
       reviewFilter: "all"
     };
@@ -925,11 +1001,13 @@
       model: "gemini-2.5-flash",
       baseUrl: "",
       sendImages: true,
-      style: "detailed"
+      style: "detailed",
+      autoEvalOnFinish: false
     };
 
     let activeSingleAiAbort = null;
     let activeSingleAiQuestionIdx = null;
+    let activeEvalAbort = null;
     let activeBatchAbort = null;
     let isBatchRunning = false;
     let autoSyncTimer = null;
@@ -990,6 +1068,17 @@
       finalCorrect: document.getElementById("final-correct"),
       finalWrong: document.getElementById("final-wrong"),
       eraStatsTbody: document.getElementById("era-stats-tbody"),
+      aiEvalMeta: document.getElementById("ai-eval-meta"),
+      aiAutoEvalCheckbox: document.getElementById("ai-auto-eval-checkbox"),
+      aiEvalGenerateBtn: document.getElementById("ai-eval-generate-btn"),
+      aiEvalCopyBtn: document.getElementById("ai-eval-copy-btn"),
+      aiEvalDeleteBtn: document.getElementById("ai-eval-delete-btn"),
+      aiEvalEmptyBox: document.getElementById("ai-eval-empty-box"),
+      aiEvalLoadingBox: document.getElementById("ai-eval-loading-box"),
+      aiEvalLoadingText: document.getElementById("ai-eval-loading-text"),
+      aiEvalAbortBtn: document.getElementById("ai-eval-abort-btn"),
+      aiEvalErrorBox: document.getElementById("ai-eval-error-box"),
+      aiEvalContent: document.getElementById("ai-eval-content"),
       resultOmrGrid: document.getElementById("result-omr-grid"),
       reviewList: document.getElementById("review-list"),
       filterWrongBtn: document.getElementById("filter-wrong-btn"),
@@ -1221,6 +1310,8 @@
           questions: state.questions,
           userAnswers: state.userAnswers,
           currentIndex: state.currentIndex,
+          aiOverallReview: state.aiOverallReview || "",
+          aiOverallReviewMeta: state.aiOverallReviewMeta || null,
           updatedAt: Date.now()
         };
         const db = await openCbtDB();
@@ -1263,6 +1354,11 @@
       if (f === "modern_focus") {
         return state.questions
           .map((q, idx) => (["개항기", "일제강점기", "현대사"].includes(q.era) ? idx : -1))
+          .filter(idx => idx !== -1);
+      }
+      if (f === "wrong_only") {
+        return state.questions
+          .map((q, idx) => (state.userAnswers[idx] !== null && state.userAnswers[idx] !== q.answer ? idx : -1))
           .filter(idx => idx !== -1);
       }
       return state.questions
@@ -1317,6 +1413,8 @@
       state.examTitle = target.title;
       state.questions = target.questions;
       state.userAnswers = target.userAnswers;
+      state.aiOverallReview = target.aiOverallReview || "";
+      state.aiOverallReviewMeta = target.aiOverallReviewMeta || null;
       state.currentIndex = Math.min(Math.max(0, target.currentIndex || 0), target.questions.length - 1);
       state.activeFilter = "all";
       state.reviewFilter = "all";
@@ -1334,9 +1432,11 @@
     // 시대별 필터 탭 렌더링
     function renderEraFilterTabs() {
       els.eraFilterTabs.innerHTML = "";
+      const wrongCnt = getStats().wrong;
       const tabs = [
         { key: "all", label: `전체 (${state.questions.length})` },
         { key: "modern_focus", label: "🔥 개항기~현대사 집중" },
+        { key: "wrong_only", label: `❌ 오답만 (${wrongCnt})` },
         ...ERAS.map(era => {
           const cnt = state.questions.filter(q => q.era === era).length;
           return { key: era, label: `${era} (${cnt})` };
@@ -1347,7 +1447,7 @@
         const btn = document.createElement("button");
         btn.type = "button";
         const isActive = state.activeFilter === t.key;
-        if (t.key === "modern_focus") {
+        if (t.key === "modern_focus" || t.key === "wrong_only") {
           btn.className = isActive
             ? "px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600 text-white shadow-2xs shrink-0 transition"
             : "px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 shrink-0 transition";
@@ -1584,7 +1684,7 @@
         saveLibraryToIDB();
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else {
-        renderResults();
+        renderResults({ triggeredByFinish: true });
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
     }
@@ -1601,8 +1701,8 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
-    // 결과 화면 렌더링 (급수 판정 + 시대별 성적 표)
-    function renderResults() {
+    // 결과 화면 렌더링 (급수 판정 + 시대별 성적 표 + AI 총평)
+    function renderResults({ triggeredByFinish = false } = {}) {
       els.quizContainer.classList.add("hidden");
       if (els.mobileBottomBar) els.mobileBottomBar.classList.add("hidden");
       els.resultContainer.classList.remove("hidden");
@@ -1678,551 +1778,18 @@
         els.resultOmrGrid.appendChild(btn);
       });
 
+      renderAiOverallEvalCard();
       renderReviewList();
-    }
 
-    function renderReviewList() {
-      els.reviewList.innerHTML = "";
-      const items = state.questions.map((q, idx) => ({
-        q, idx, picked: state.userAnswers[idx], isCorrect: state.userAnswers[idx] === q.answer
-      })).filter(item => state.reviewFilter === "all" || !item.isCorrect);
-
-      if (items.length === 0) {
-        els.reviewList.innerHTML = `<div class="text-center py-8 bg-slate-50 rounded-xl border border-slate-200 text-sm text-slate-500">틀린 문제가 없습니다!</div>`;
-        return;
-      }
-
-      items.forEach(({ q, idx, picked, isCorrect }) => {
-        const card = document.createElement("div");
-        card.className = `p-4 rounded-xl border ${isCorrect ? "bg-white border-slate-200" : "bg-rose-50/40 border-rose-200"}`;
-        const statusLabel = picked === null ? "미풀이" : (isCorrect ? "정답" : "오답");
-        const badgeCls = picked === null ? "bg-slate-200 text-slate-700" : (isCorrect ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800");
-        const hasAi = Boolean(q.aiExplanation && q.aiExplanation.trim());
-
-        card.innerHTML = `
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div class="flex items-center gap-2">
-              <span class="text-xs font-bold px-2.5 py-0.5 rounded-md ${badgeCls}">${q.num}번 · ${statusLabel}</span>
-              <span class="text-xs font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded">${q.era}</span>
-              <span class="text-xs text-slate-500">${q.points}점</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button type="button" data-ai-review-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition">
-                ${hasAi ? "🔄 AI 해설 재생성" : "✨ AI 해설 생성"}
-              </button>
-              <button type="button" data-jump-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition">
-                다시 풀기
-              </button>
-            </div>
-          </div>
-          <div class="text-xs sm:text-sm space-y-1 mb-2">
-            <span class="${isCorrect ? "text-emerald-700" : "text-rose-700"} font-medium mr-3">내 선택: ${picked ? CIRCLED_NUMS[picked - 1] : "미응답"}</span>
-            <span class="text-emerald-700 font-bold">정답: ${CIRCLED_NUMS[q.answer - 1]}</span>
-          </div>
-          ${q.fullQuestionCropUrl ? `<img src="${q.fullQuestionCropUrl}" alt="${q.num}번" class="max-h-64 w-auto rounded-lg border border-slate-200 bg-white mb-2" />` : ""}
-          ${hasAi ? `
-            <div class="mt-2 p-3.5 rounded-xl bg-violet-50/70 border border-violet-200">
-              <div class="text-xs font-bold text-violet-900 mb-1.5">✨ AI 상세 해설</div>
-              <div class="ai-markdown text-xs sm:text-sm text-slate-800">${renderSafeMarkdown(q.aiExplanation)}</div>
-            </div>
-          ` : ""}
-        `;
-        card.querySelector("[data-jump-idx]").addEventListener("click", () => jumpToQuestion(idx));
-        const aiBtn = card.querySelector("[data-ai-review-idx]");
-        aiBtn.addEventListener("click", async () => {
-          if (!ensureAiConfiguredOrOpenModal()) return;
-          aiBtn.disabled = true;
-          aiBtn.textContent = "생성 중...";
-          await generateAiExplanationForIndex(idx, { force: true, silentToast: false });
-          renderReviewList();
-        });
-        els.reviewList.appendChild(card);
-      });
-    }
-
-    // 초기화 함수
-    async function resetAllAnswers() {
-      state.currentIndex = 0;
-      state.activeFilter = "all";
-      state.userAnswers = new Array(state.questions.length).fill(null);
-      els.resultContainer.classList.add("hidden");
-      els.quizContainer.classList.remove("hidden");
-      if (els.mobileBottomBar) els.mobileBottomBar.classList.remove("hidden");
-      renderEraFilterTabs();
-      renderQuestion();
-      await saveLibraryToIDB();
-      triggerAutoSyncDebounced();
-      showToast("모든 풀이 기록이 초기화되었습니다.", "success");
-    }
-
-    async function resetWrongAnswers() {
-      const wrongIndices = [];
-      state.questions.forEach((q, idx) => {
-        if (state.userAnswers[idx] !== null && state.userAnswers[idx] !== q.answer) wrongIndices.push(idx);
-      });
-      if (wrongIndices.length === 0) {
-        showToast("초기화할 오답 문항이 없습니다.", "info");
-        return;
-      }
-      wrongIndices.forEach(idx => { state.userAnswers[idx] = null; });
-      state.activeFilter = "all";
-      state.currentIndex = wrongIndices[0];
-      els.resultContainer.classList.add("hidden");
-      els.quizContainer.classList.remove("hidden");
-      if (els.mobileBottomBar) els.mobileBottomBar.classList.remove("hidden");
-      renderEraFilterTabs();
-      renderQuestion();
-      await saveLibraryToIDB();
-      triggerAutoSyncDebounced();
-      showToast(`오답 ${wrongIndices.length}문항을 초기화했습니다.`, "success");
-    }
-
-    // =========================================================================
-    // 한능검 2단 PDF 자동 크롭 파서 (이미지 중심 + 배점 추출 + 시대 자동 분류)
-    // =========================================================================
-    function classifyErasHeuristic(questions) {
-      const eraKeywords = [
-        { era: "고려", regex: /(고려|왕건|태조|광종|성종|거란|서희|강감찬|윤관|별무반|무신|최충헌|몽골|원\s*간섭|공민왕|팔관회|연등회|전시과|쌍기|의천|지눌|혜심|권문세족)/ },
-        { era: "조선", regex: /(조선|이성계|정도전|세종|집현전|세조|경국대전|사화|붕당|임진왜란|광해군|대동법|병자호란|영조|정조|탕평|실학|세도|정선|이이|이황|격몽요결|용양봉저정|강화도령|삼정이정청)/ },
-        { era: "개항기", regex: /(흥선\s*대원군|남연군|병인양요|신미양요|척화비|강화도\s*조약|임오군란|갑신정변|동학|전주\s*화약|조병갑|갑오개혁|독립\s*협회|대한\s*제국|을사늑약|국채\s*보상|의병|메가타|화폐\s*정리|통감|한일\s*의정서|엄정중립|칙령\s*제41호)/ },
-        { era: "일제강점기", regex: /(총독부|무단\s*통치|3·1\s*운동|임시\s*정부|문화\s*통치|물산\s*장려|신간회|광주\s*학생|민족\s*말살|국가\s*총동원법|한국\s*광복군|의열단|청산리|대한\s*광복회|박상진|농촌\s*진흥|조선\s*농지령|박은식|신채호|반도\s*호텔|경성)/ },
-        { era: "현대사", regex: /(1945|건국\s*준비|여운형|모스크바|5·10\s*총선거|제헌|6·25|4·19|5·16|10월\s*유신|새마을\s*운동|5·18|6월\s*민주|박종철|4·13\s*호헌|6·29|IMF|외환\s*위기|금\s*모으기|OECD|FTA|6·15|10·4|개성\s*공단|노무현)/ }
-      ];
-
-      // 시대순 경계 찾기 (단조 증가)
-      const boundaries = { "고려": 11, "조선": 19, "개항기": 28, "일제강점기": 35, "현대사": 44 };
-      let prevStart = 5;
-      for (const { era, regex } of eraKeywords) {
-        for (let i = prevStart; i < questions.length; i++) {
-          const txt = questions[i].rawText || "";
-          if (regex.test(txt)) {
-            boundaries[era] = questions[i].num;
-            prevStart = i + 2;
-            break;
-          }
-        }
-      }
-
-      questions.forEach(q => {
-        const n = q.num;
-        if (n < boundaries["고려"]) q.era = "선사·고대";
-        else if (n < boundaries["조선"]) q.era = "고려";
-        else if (n < boundaries["개항기"]) q.era = "조선";
-        else if (n < boundaries["일제강점기"]) q.era = "개항기";
-        else if (n < boundaries["현대사"]) q.era = "일제강점기";
-        else q.era = "현대사";
-      });
-    }
-
-    function cropCanvasRegion(canvas, pageW, pageH, scale, col, topY, bottomY) {
-      const midX = pageW * 0.5;
-      const xStartPdf = col === "left" ? 16 : midX + 2;
-      const xEndPdf = col === "left" ? midX - 2 : pageW - 16;
-
-      const clampedTop = Math.min(pageH - 12, Math.max(12, topY));
-      const clampedBottom = Math.min(pageH - 12, Math.max(12, bottomY));
-      if (clampedTop - clampedBottom < 20) return null;
-
-      const sx = Math.max(0, Math.floor(xStartPdf * scale));
-      const sw = Math.min(canvas.width - sx, Math.floor((xEndPdf - xStartPdf) * scale));
-      const sy = Math.max(0, Math.floor((pageH - clampedTop) * scale));
-      const sh = Math.min(canvas.height - sy, Math.floor((clampedTop - clampedBottom) * scale));
-
-      if (sw <= 20 || sh <= 20) return null;
-
-      const out = document.createElement("canvas");
-      out.width = sw;
-      out.height = sh;
-      const ctx = out.getContext("2d");
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, sw, sh);
-      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
-      return out.toDataURL("image/jpeg", 0.85);
-    }
-
-    async function parseHanneunggeomPdf(file) {
-      const arrayBuffer = await file.arrayBuffer();
-      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      const SCALE = 2.0;
-      const detectedQuestions = [];
-      let totalTokens = 0;
-
-      for (let pNum = 1; pNum <= pdf.numPages; pNum++) {
-        showToast(`PDF 분석 및 문제 크롭 중... (${pNum} / ${pdf.numPages} 페이지)`, "info");
-        const page = await pdf.getPage(pNum);
-        const vp = page.getViewport({ scale: 1.0 });
-        const rvp = page.getViewport({ scale: SCALE });
-
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(rvp.width);
-        canvas.height = Math.floor(rvp.height);
-        const ctx = canvas.getContext("2d");
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: rvp }).promise;
-
-        const content = await page.getTextContent();
-        const tokens = content.items
-          .filter(it => it.str && it.str.trim().length > 0)
-          .map(it => ({
-            str: it.str.trim(),
-            x: it.transform[4],
-            y: it.transform[5]
-          }));
-        totalTokens += tokens.length;
-
-        const midX = vp.width * 0.5;
-        const bodyTopY = vp.height - 48;
-        const bodyBottomY = 38;
-
-        for (const col of ["left", "right"]) {
-          const colTokens = tokens.filter(t => {
-            if (t.y > bodyTopY || t.y < bodyBottomY) return false;
-            return col === "left" ? t.x < midX : t.x >= midX;
-          });
-
-          // 줄 단위 그룹화
-          const sorted = [...colTokens].sort((a, b) => b.y - a.y || a.x - b.x);
-          const lines = [];
-          for (const t of sorted) {
-            const last = lines[lines.length - 1];
-            if (last && Math.abs(last.y - t.y) <= 6) {
-              last.items.push(t);
-            } else {
-              lines.push({ y: t.y, items: [t] });
-            }
-          }
-          lines.forEach(l => {
-            l.items.sort((a, b) => a.x - b.x);
-            l.minX = l.items[0].x;
-            l.text = l.items.map(i => i.str).join(" ").trim();
-          });
-
-          // 문항 시작점 탐색 (1. ~ 50.)
-          const colLeftBound = col === "left" ? 0 : midX;
-          const qStarts = [];
-          for (const l of lines) {
-            const m = l.text.match(/^(\d{1,2})\.\s*(.*)$/);
-            if (m && (l.minX - colLeftBound) < vp.width * 0.14) {
-              const num = parseInt(m[1], 10);
-              if (num >= 1 && num <= 50 && !detectedQuestions.some(q => q.num === num) && !qStarts.some(s => s.num === num)) {
-                qStarts.push({ num, y: l.y });
-              }
-            }
-          }
-
-          qStarts.sort((a, b) => b.y - a.y);
-
-          for (let i = 0; i < qStarts.length; i++) {
-            const cur = qStarts[i];
-            const next = qStarts[i + 1];
-            const topY = cur.y + 18;
-            const bottomY = next ? next.y + 16 : bodyBottomY;
-
-            const qLines = lines.filter(l => l.y <= topY && l.y >= bottomY);
-            const rawText = qLines.map(l => l.text).join("\n");
-            const ptsMatch = rawText.match(/\[\s*([1-3])\s*점\s*\]/);
-            const points = ptsMatch ? parseInt(ptsMatch[1], 10) : 2;
-            const cropUrl = cropCanvasRegion(canvas, vp.width, vp.height, SCALE, col, topY, bottomY);
-
-            detectedQuestions.push({
-              num: cur.num,
-              era: "선사·고대",
-              points,
-              answer: 1,
-              answerMatched: false,
-              rawText,
-              fullQuestionCropUrl: cropUrl,
-              explanation: "상단 [정답·배점표]에서 정답을 일괄 입력하면 자동 채점됩니다."
-            });
-          }
-        }
-      }
-
-      if (detectedQuestions.length === 0) {
-        throw new Error(totalTokens < 20
-          ? "텍스트 레이어가 없는 순수 스캔 이미지 PDF입니다. 공식 한능검 PDF 파일을 사용해주세요."
-          : "1~50번 문항 번호를 인식하지 못했습니다.");
-      }
-
-      detectedQuestions.sort((a, b) => a.num - b.num);
-      classifyErasHeuristic(detectedQuestions);
-      return detectedQuestions;
-    }
-
-    els.pdfUpload.addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      try {
-        const extracted = await parseHanneunggeomPdf(file);
-        const title = file.name.replace(/\.pdf$/i, "");
-        const is81 = /81회|81_/.test(title) || state.examId === DEFAULT_EXAM_ID && extracted.length === 50 && !state.questions[0].fullQuestionCropUrl;
-
-        if (is81 && extracted.length === 50) {
-          // 81회 프리셋에 이미지와 추출 텍스트만 매끄럽게 결합 (공식 정답·배점·시대 유지)
-          const targetExam = library.exams[DEFAULT_EXAM_ID];
-          extracted.forEach((ex, i) => {
-            if (targetExam.questions[i]) {
-              targetExam.questions[i].fullQuestionCropUrl = ex.fullQuestionCropUrl;
-              targetExam.questions[i].rawText = ex.rawText;
-            }
-          });
-          activateExam(DEFAULT_EXAM_ID, true);
-          triggerAutoSyncDebounced();
-          showToast(`제81회 PDF 50문항 이미지 자동 크롭 완료! (공식 정답·배점 자동 연결됨)`, "success");
-        } else {
-          const newId = `hanneunggeom_${Date.now()}`;
-          library.exams[newId] = {
-            id: newId,
-            title,
-            questions: extracted,
-            userAnswers: new Array(extracted.length).fill(null),
-            currentIndex: 0,
-            updatedAt: Date.now()
-          };
-          activateExam(newId, true);
-          triggerAutoSyncDebounced();
-          showToast(`${title} (${extracted.length}문항) 크롭 및 시대 자동 분류 완료! [정답·배점표]에서 정답을 입력해주세요.`, "success");
-        }
-      } catch (err) {
-        console.error(err);
-        showToast(`PDF 처리 오류: ${err.message}`, "error");
-      } finally {
-        e.target.value = "";
-      }
-    });
-
-    // =========================================================================
-    // 정답표 & 배점 모달
-    // =========================================================================
-    function openAnswerModal() {
-      els.bulkAnswerInput.value = state.questions.map(q => q.answer).join("");
-      els.bulkPointsInput.value = state.questions.map(q => q.points).join("");
-      renderAnswerModalGrid();
-      els.answerModal.classList.remove("hidden");
-    }
-
-    async function closeAnswerModal() {
-      els.answerModal.classList.add("hidden");
-      renderQuestion();
-      if (!els.resultContainer.classList.contains("hidden")) renderResults();
-      await saveLibraryToIDB();
-      triggerAutoSyncDebounced();
-    }
-
-    function renderAnswerModalGrid() {
-      const totalPts = state.questions.reduce((s, q) => s + (Number(q.points) || 2), 0);
-      els.modalAnswerSummary.textContent = `총 ${state.questions.length}문항 (배점 합계 ${totalPts}점)`;
-      els.modalAnswerGrid.innerHTML = "";
-
-      state.questions.forEach((q, idx) => {
-        const row = document.createElement("div");
-        row.className = "flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70";
-
-        const left = document.createElement("span");
-        left.className = "text-xs font-bold text-slate-700 w-10 shrink-0";
-        left.textContent = `${q.num}번`;
-        row.appendChild(left);
-
-        const ansGroup = document.createElement("div");
-        ansGroup.className = "flex items-center gap-1";
-        [1, 2, 3, 4, 5].forEach(c => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = q.answer === c
-            ? "w-6 h-6 rounded-md text-xs font-bold bg-indigo-600 text-white"
-            : "w-6 h-6 rounded-md text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-indigo-50";
-          b.textContent = String(c);
-          b.addEventListener("click", () => {
-            state.questions[idx].answer = c;
-            state.questions[idx].explanation = `정답은 ${CIRCLED_NUMS[c - 1]}번 (${state.questions[idx].points}점)입니다.`;
-            els.bulkAnswerInput.value = state.questions.map(item => item.answer).join("");
-            renderAnswerModalGrid();
-          });
-          ansGroup.appendChild(b);
-        });
-        row.appendChild(ansGroup);
-
-        const ptSelect = document.createElement("select");
-        ptSelect.className = "text-xs font-bold bg-white border border-slate-300 rounded-md px-1.5 py-1 text-amber-800";
-        [1, 2, 3].forEach(p => {
-          const o = document.createElement("option");
-          o.value = p;
-          o.textContent = `${p}점`;
-          if (q.points === p) o.selected = true;
-          ptSelect.appendChild(o);
-        });
-        ptSelect.addEventListener("change", (e) => {
-          state.questions[idx].points = parseInt(e.target.value, 10);
-          els.bulkPointsInput.value = state.questions.map(item => item.points).join("");
-          renderAnswerModalGrid();
-        });
-        row.appendChild(ptSelect);
-
-        els.modalAnswerGrid.appendChild(row);
-      });
-    }
-
-    els.applyBulkAnswerBtn.addEventListener("click", () => {
-      const parsed = [];
-      for (const ch of (els.bulkAnswerInput.value || "")) {
-        const v = normalizeAnswerToken(ch);
-        if (v) parsed.push(v);
-      }
-      if (!parsed.length) { showToast("1~5 또는 ①~⑤ 정답을 입력해주세요.", "error"); return; }
-      const cnt = Math.min(state.questions.length, parsed.length);
-      for (let i = 0; i < cnt; i++) {
-        state.questions[i].answer = parsed[i];
-        state.questions[i].explanation = `정답은 ${CIRCLED_NUMS[parsed[i] - 1]}번 (${state.questions[i].points}점)입니다.`;
-      }
-      renderAnswerModalGrid();
-      showToast(`${cnt}문항의 정답을 일괄 반영했습니다.`, "success");
-    });
-
-    els.applyBulkPointsBtn.addEventListener("click", () => {
-      const parsed = [];
-      for (const ch of (els.bulkPointsInput.value || "")) {
-        if (["1", "2", "3"].includes(ch)) parsed.push(parseInt(ch, 10));
-      }
-      if (!parsed.length) { showToast("1~3 배점 숫자를 입력해주세요.", "error"); return; }
-      const cnt = Math.min(state.questions.length, parsed.length);
-      for (let i = 0; i < cnt; i++) state.questions[i].points = parsed[i];
-      renderAnswerModalGrid();
-      showToast(`${cnt}문항의 배점을 일괄 반영했습니다.`, "success");
-    });
-
-    els.openAnswerModalBtn.addEventListener("click", openAnswerModal);
-    els.closeAnswerModalBtn.addEventListener("click", closeAnswerModal);
-    els.doneAnswerModalBtn.addEventListener("click", closeAnswerModal);
-    els.answerModal.addEventListener("click", (e) => { if (e.target === els.answerModal) closeAnswerModal(); });
-
-    // =========================================================================
-    // 시대 구간 설정 모달
-    // =========================================================================
-    function openEraModal() {
-      els.eraRangeRows.innerHTML = "";
-      ERAS.forEach(era => {
-        const nums = state.questions.filter(q => q.era === era).map(q => q.num);
-        const start = nums.length ? Math.min(...nums) : "";
-        const end = nums.length ? Math.max(...nums) : "";
-        const row = document.createElement("div");
-        row.className = "flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200";
-        row.innerHTML = `
-          <span class="text-xs sm:text-sm font-bold text-slate-800 w-24">${era}</span>
-          <div class="flex items-center gap-2">
-            <input type="number" min="1" max="50" data-era-start="${era}" value="${start}" class="w-16 px-2 py-1.5 text-xs sm:text-sm text-center bg-white border border-slate-300 rounded-lg code-font" />
-            <span class="text-xs text-slate-400">~</span>
-            <input type="number" min="1" max="50" data-era-end="${era}" value="${end}" class="w-16 px-2 py-1.5 text-xs sm:text-sm text-center bg-white border border-slate-300 rounded-lg code-font" />
-            <span class="text-xs text-slate-500">번</span>
-          </div>
-        `;
-        els.eraRangeRows.appendChild(row);
-      });
-      els.eraModal.classList.remove("hidden");
-    }
-
-    function closeEraModal() { els.eraModal.classList.add("hidden"); }
-
-    els.saveEraRangesBtn.addEventListener("click", async () => {
-      ERAS.forEach(era => {
-        const s = parseInt(els.eraRangeRows.querySelector(`[data-era-start="${era}"]`).value, 10);
-        const e = parseInt(els.eraRangeRows.querySelector(`[data-era-end="${era}"]`).value, 10);
-        if (!isNaN(s) && !isNaN(e) && s <= e) {
-          state.questions.forEach(q => {
-            if (q.num >= s && q.num <= e) q.era = era;
-          });
-        }
-      });
-      closeEraModal();
-      renderEraFilterTabs();
-      renderQuestion();
-      await saveLibraryToIDB();
-      triggerAutoSyncDebounced();
-      showToast("시대별 문항 구간이 적용되었습니다.", "success");
-    });
-
-    els.aiClassifyEraBtn.addEventListener("click", async () => {
-      if (!ensureAiConfiguredOrOpenModal()) return;
-      const summaryLines = state.questions.map(q => `${q.num}번: ${(q.rawText || "").replace(/\s+/g, " ").slice(0, 70)}`).join("\n");
-      els.aiClassifyEraBtn.disabled = true;
-      els.aiClassifyEraBtn.textContent = "분류 중...";
-      try {
-        const reply = await callAiProviderApi({
-          prompt: `다음 한능검 1~50번 문항 요약을 보고 6개 시대(선사·고대, 고려, 조선, 개항기, 일제강점기, 현대사)의 시작~끝 번호를 JSON으로만 답해줘.\n형식: {"선사·고대":[1,10],"고려":[11,18],"조선":[19,27],"개항기":[28,34],"일제강점기":[35,43],"현대사":[44,50]}\n\n${summaryLines}`,
-          systemPrompt: "JSON만 출력하세요.",
-          images: []
-        });
-        const match = reply.match(/\{[\s\S]*\}/);
-        if (!match) throw new Error("JSON 파싱 실패");
-        const parsed = JSON.parse(match[0]);
-        ERAS.forEach(era => {
-          if (Array.isArray(parsed[era]) && parsed[era].length === 2) {
-            const sInput = els.eraRangeRows.querySelector(`[data-era-start="${era}"]`);
-            const eInput = els.eraRangeRows.querySelector(`[data-era-end="${era}"]`);
-            if (sInput) sInput.value = parsed[era][0];
-            if (eInput) eInput.value = parsed[era][1];
-          }
-        });
-        showToast("AI 시대 구간 추천 완료! [구간 적용]을 눌러 저장하세요.", "success");
-      } catch (err) {
-        showToast(`AI 시대 분류 실패: ${err.message}`, "error");
-      } finally {
-        els.aiClassifyEraBtn.disabled = false;
-        els.aiClassifyEraBtn.textContent = "✨ AI로 시대 자동 분류";
-      }
-    });
-
-    els.openEraModalBtn.addEventListener("click", openEraModal);
-    els.closeEraModalBtn.addEventListener("click", closeEraModal);
-    els.cancelEraModalBtn.addEventListener("click", closeEraModal);
-    els.eraModal.addEventListener("click", (e) => { if (e.target === els.eraModal) closeEraModal(); });
-
-    // =========================================================================
-    // GitHub Gist 클라우드 동기화
-    // =========================================================================
-    function triggerAutoSyncDebounced() {
-      if (!syncConfig.autoSync || !syncConfig.token) return;
-      clearTimeout(autoSyncTimer);
-      autoSyncTimer = setTimeout(() => pushToGitHubGist(true), 1500);
-    }
-
-    async function pushToGitHubGist(silent = false) {
-      const token = (syncConfig.token || "").trim();
-      if (!token) { if (!silent) showToast("GitHub 토큰을 입력해주세요.", "error"); return false; }
-      try {
-        updateSyncStatusUI("Gist 업로드 중...", "sky");
-        await saveLibraryToIDB();
-        const existingId = (syncConfig.gistId || "").trim();
-        const url = existingId ? `https://api.github.com/gists/${existingId}` : "https://api.github.com/gists";
-        const res = await fetch(url, {
-          method: existingId ? "PATCH" : "POST",
-          headers: {
-            "Authorization": `Bearer ${token}`,
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            description: "한국사능력검정시험 심화 CBT 동기화 데이터",
-            public: false,
-            files: { [GIST_FILENAME]: { content: JSON.stringify(library) } }
-          })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (data?.id) {
-          syncConfig.gistId = data.id;
-          syncConfig.lastSyncedAt = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
-          saveSyncConfig();
-          els.gistIdInput.value = data.id;
-        }
-        updateSyncStatusUI(`동기화됨 (${syncConfig.lastSyncedAt})`, "emerald");
-        if (!silent) showToast(`GitHub Gist 백업 완료! (ID: ${syncConfig.gistId})`, "success");
-        return true;
-      } catch (err) {
-        updateSyncStatusUI("동기화 실패", "rose");
-        if (!silent) showToast(`Gist 업로드 실패: ${err.message}`, "error");
-        return false;
+      if (
+        triggeredByFinish &&
+        aiConfig.autoEvalOnFinish &&
+        isAiConfigured() &&
+        solved > 0 &&
+        !state.aiOverallReview &&
+        !activeEvalAbort
+      ) {
+        generateAiOverallReview(false);
       }
     }
 
@@ -2468,50 +2035,182 @@ ${q.rawText ? `\n[추출된 문제 텍스트]\n${q.rawText}\n` : ""}
       }
     }
 
-    async function generateAiExplanationForIndex(idx, { force = false, signal = null, silentToast = false } = {}) {
-      const q = state.questions[idx];
-      if (!q || (!force && q.aiExplanation)) return true;
-
-      let localCtrl = null;
-      if (!signal) {
-        if (activeSingleAiAbort) activeSingleAiAbort.abort();
-        localCtrl = new AbortController();
-        activeSingleAiAbort = localCtrl;
-        activeSingleAiQuestionIdx = idx;
-        if (idx === state.currentIndex) renderAiExplanationBox(q, idx);
+    // =========================================================================
+    // AI 시험 총평 및 약점 분석 엔진
+    // =========================================================================
+    function renderAiOverallEvalCard() {
+      if (!els.aiEvalContent) return;
+      if (els.aiAutoEvalCheckbox) {
+        els.aiAutoEvalCheckbox.checked = Boolean(aiConfig.autoEvalOnFinish);
       }
 
-      try {
-        const images = aiConfig.sendImages && q.fullQuestionCropUrl ? [parseDataUrl(q.fullQuestionCropUrl)].filter(Boolean) : [];
-        const text = await callAiProviderApi({
-          prompt: buildAiTutorPrompt(q, state.userAnswers[idx]),
-          systemPrompt: "당신은 대한민국 한국사능력검정시험(한능검) 심화 전문 일타 강사입니다. 공식 정답을 기준으로 사료 키워드와 ①~⑤ 선지를 정확하고 명쾌하게 마크다운으로 해설합니다.",
-          images,
-          signal: signal || localCtrl.signal
+      const isLoading = activeEvalAbort !== null;
+      const hasReview = Boolean(state.aiOverallReview && state.aiOverallReview.trim());
+
+      if (isLoading) {
+        els.aiEvalEmptyBox.classList.add("hidden");
+        els.aiEvalErrorBox.classList.add("hidden");
+        els.aiEvalContent.classList.add("hidden");
+        els.aiEvalLoadingBox.classList.remove("hidden");
+        els.aiEvalLoadingText.textContent = `${aiConfig.model || "AI"}로 시험 결과와 오답 패턴을 분석 중입니다...`;
+        els.aiEvalGenerateBtn.disabled = true;
+        els.aiEvalGenerateBtn.textContent = "분석 중...";
+        els.aiEvalCopyBtn.classList.add("hidden");
+        els.aiEvalDeleteBtn.classList.add("hidden");
+        return;
+      }
+
+      els.aiEvalLoadingBox.classList.add("hidden");
+      els.aiEvalGenerateBtn.disabled = false;
+
+      if (hasReview) {
+        els.aiEvalEmptyBox.classList.add("hidden");
+        els.aiEvalErrorBox.classList.add("hidden");
+        els.aiEvalContent.classList.remove("hidden");
+        els.aiEvalContent.innerHTML = renderSafeMarkdown(state.aiOverallReview);
+        const m = state.aiOverallReviewMeta || {};
+        els.aiEvalMeta.textContent = `${m.model || "AI"} 분석 완료${m.createdAt ? " · " + m.createdAt : ""}${typeof m.score === "number" ? ` · 당시 점수 ${m.score}점 기준` : ""}`;
+        els.aiEvalGenerateBtn.textContent = "🔄 총평 재생성";
+        els.aiEvalCopyBtn.classList.remove("hidden");
+        els.aiEvalDeleteBtn.classList.remove("hidden");
+      } else {
+        els.aiEvalEmptyBox.classList.remove("hidden");
+        els.aiEvalErrorBox.classList.add("hidden");
+        els.aiEvalContent.classList.add("hidden");
+        els.aiEvalContent.innerHTML = "";
+        els.aiEvalMeta.textContent = "시대별·배점별 득점 패턴과 오답 목록을 바탕으로 맞춤 학습 전략을 진단합니다.";
+        els.aiEvalGenerateBtn.textContent = "✨ AI 총평 분석하기";
+        els.aiEvalCopyBtn.classList.add("hidden");
+        els.aiEvalDeleteBtn.classList.add("hidden");
+      }
+    }
+
+    function buildAiOverallEvalPrompt() {
+      const { correct, wrong, solved, score, maxScore } = getStats();
+      const grade = score >= 80 ? "1급 합격" : score >= 70 ? "2급 합격" : score >= 60 ? "3급 합격" : "불합격";
+
+      const eraLines = ERAS.map(era => {
+        let total = 0, ok = 0, pts = 0, maxPts = 0;
+        const nums = [];
+        state.questions.forEach((q, idx) => {
+          if (q.era === era) {
+            total++;
+            nums.push(q.num);
+            const p = Number(q.points) || 2;
+            maxPts += p;
+            if (state.userAnswers[idx] !== null && state.userAnswers[idx] === q.answer) {
+              ok++;
+              pts += p;
+            }
+          }
         });
-        q.aiExplanation = text;
-        q.aiExplanationMeta = {
+        const acc = total > 0 ? Math.round((ok / total) * 100) : 0;
+        const range = nums.length ? `${Math.min(...nums)}~${Math.max(...nums)}번` : "-";
+        return `- ${era} (${range}): ${ok}/${total}문항 정답 (${acc}%), ${pts}/${maxPts}점`;
+      }).join("\n");
+
+      const pointLines = [1, 2, 3].map(pt => {
+        let total = 0, ok = 0;
+        state.questions.forEach((q, idx) => {
+          if ((Number(q.points) || 2) === pt) {
+            total++;
+            if (state.userAnswers[idx] !== null && state.userAnswers[idx] === q.answer) ok++;
+          }
+        });
+        const acc = total > 0 ? Math.round((ok / total) * 100) : 0;
+        return `- ${pt}점 문항: ${ok}/${total}문항 정답 (${acc}%)`;
+      }).join("\n");
+
+      const wrongDetails = [];
+      state.questions.forEach((q, idx) => {
+        const picked = state.userAnswers[idx];
+        if (picked !== null && picked !== q.answer) {
+          const snippet = (q.rawText || "").replace(/\s+/g, " ").trim().slice(0, 75);
+          wrongDetails.push(
+            `- ${q.num}번 [${q.era}, ${q.points}점] 내 선택: ${CIRCLED_NUMS[picked - 1]} / 정답: ${CIRCLED_NUMS[q.answer - 1]}${snippet ? ` | 내용: ${snippet}` : ""}`
+          );
+        }
+      });
+
+      const wrongSection = wrongDetails.length > 0
+        ? wrongDetails.join("\n")
+        : "틀린 문항이 없습니다 (또는 아직 채점된 오답이 없습니다).";
+
+      return `[시험 성적 요약]
+- 시험명: ${state.examTitle}
+- 환산 점수: ${score}점 / ${maxScore}점 (${grade})
+- 풀이 현황: 총 ${state.questions.length}문항 중 ${solved}문항 풀이 (정답 ${correct}개, 오답 ${wrong}개)
+
+[시대별 성적 분포]
+${eraLines}
+
+[배점별 성적 분포]
+${pointLines}
+
+[오답 문항 상세 목록]
+${wrongSection}
+
+위 데이터를 바탕으로 한국사능력검정시험(심화) 전문 강사의 관점에서 아래 3가지 마크다운 섹션으로 명확하고 실전적인 총평을 작성해주세요.
+
+### 1. 종합 성적 및 급수 진단
+(현재 점수와 급수 수준 평가, 다음 목표 급수(3급 60점 / 2급 70점 / 1급 80점)까지 남은 점수와 전반적 진단)
+
+### 2. 시대별·배점별 강점 및 핵심 약점
+(가장 잘한 시대와 실점이 집중된 시대·배점 구간을 구체적인 수치와 오답 경향을 들어 분석)
+
+### 3. 단기 점수 상승을 위한 맞춤 복습 전략
+(가장 가성비 높게 점수를 끌어올릴 우선순위 학습 영역과 오답 복습 행동 지침 3가지)`;
+    }
+
+    async function generateAiOverallReview(force = true) {
+      if (!ensureAiConfiguredOrOpenModal()) return;
+      const { solved, score } = getStats();
+      if (solved === 0) {
+        showToast("최소 1문항 이상 풀고 채점한 뒤에 AI 총평을 분석할 수 있습니다.", "info");
+        return;
+      }
+      if (!force && state.aiOverallReview) return;
+
+      if (activeEvalAbort) activeEvalAbort.abort();
+      const ctrl = new AbortController();
+      activeEvalAbort = ctrl;
+      renderAiOverallEvalCard();
+
+      try {
+        const text = await callAiProviderApi({
+          prompt: buildAiOverallEvalPrompt(),
+          systemPrompt: "당신은 대한민국 한국사능력검정시험(한능검) 심화 전문 학습 코치입니다. 수험생의 시대별·배점별 성적과 오답 패턴을 객관적이고 격려하는 톤으로 분석해 바로 실천할 수 있는 한국어 마크다운 리포트를 작성하세요.",
+          images: [],
+          signal: ctrl.signal
+        });
+
+        state.aiOverallReview = text;
+        state.aiOverallReviewMeta = {
           provider: aiConfig.provider,
           model: aiConfig.model,
+          score,
           createdAt: new Date().toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
         };
-        if (localCtrl && activeSingleAiAbort === localCtrl) { activeSingleAiAbort = null; activeSingleAiQuestionIdx = null; }
+
+        if (activeEvalAbort === ctrl) activeEvalAbort = null;
+        renderAiOverallEvalCard();
         await saveLibraryToIDB();
-        if (!signal) triggerAutoSyncDebounced();
-        if (idx === state.currentIndex) renderQuestion();
-        if (!silentToast) showToast(`${q.num}번 AI 해설 생성 완료!`, "success");
-        return true;
+        triggerAutoSyncDebounced();
+        showToast("AI 시험 총평 및 약점 분석이 완료되었습니다!", "success");
       } catch (err) {
-        if (localCtrl && activeSingleAiAbort === localCtrl) { activeSingleAiAbort = null; activeSingleAiQuestionIdx = null; }
-        if (err.name === "AbortError") { if (idx === state.currentIndex) renderAiExplanationBox(q, idx); return false; }
-        if (idx === state.currentIndex) {
-          els.aiExplanationCard.classList.remove("hidden");
-          els.aiLoadingBox.classList.add("hidden");
-          els.aiErrorBox.classList.remove("hidden");
-          els.aiErrorBox.textContent = `해설 생성 실패: ${err.message}`;
+        if (activeEvalAbort === ctrl) activeEvalAbort = null;
+        if (err.name === "AbortError") {
+          renderAiOverallEvalCard();
+          showToast("AI 시험 총평 생성이 중단되었습니다.", "info");
+          return;
         }
-        if (!silentToast) showToast(`AI 해설 실패: ${err.message}`, "error");
-        return false;
+        els.aiEvalLoadingBox.classList.add("hidden");
+        els.aiEvalEmptyBox.classList.add("hidden");
+        els.aiEvalErrorBox.classList.remove("hidden");
+        els.aiEvalErrorBox.textContent = `AI 총평 생성 실패: ${err.message}`;
+        els.aiEvalGenerateBtn.disabled = false;
+        els.aiEvalGenerateBtn.textContent = "🔄 다시 시도";
+        showToast(`AI 총평 실패: ${err.message}`, "error");
       }
     }
 
@@ -2707,20 +2406,39 @@ ${q.rawText ? `\n[추출된 문제 텍스트]\n${q.rawText}\n` : ""}
     els.resultBatchAllBtn.addEventListener("click", () => runBatchAiGeneration("all"));
     els.resultBatchAbortBtn.addEventListener("click", () => { if (activeBatchAbort) activeBatchAbort.abort(); });
 
-    els.openAiModalBtn.addEventListener("click", openAiModal);
-    els.closeAiModalBtn.addEventListener("click", closeAiModal);
-    els.doneAiModalBtn.addEventListener("click", closeAiModal);
-    els.aiModal.addEventListener("click", (e) => { if (e.target === els.aiModal) closeAiModal(); });
-    els.aiProviderSelect.addEventListener("change", (e) => applyProviderHints(e.target.value, true));
-    els.aiModelInput.addEventListener("input", () => renderAiModelPresets(els.aiProviderSelect.value));
-    els.resetBaseUrlBtn.addEventListener("click", () => {
-      els.aiBaseUrlInput.value = AI_PROVIDER_PRESETS[els.aiProviderSelect.value]?.defaultBaseUrl || "";
+    // AI 시험 총평 이벤트
+    els.aiEvalGenerateBtn.addEventListener("click", () => generateAiOverallReview(true));
+    els.aiEvalAbortBtn.addEventListener("click", () => { if (activeEvalAbort) activeEvalAbort.abort(); });
+    els.aiEvalCopyBtn.addEventListener("click", () => {
+      if (state.aiOverallReview) {
+        copyTextToClipboard(state.aiOverallReview);
+        showToast("AI 시험 총평이 클립보드에 복사되었습니다.", "success");
+      }
+    });
+    els.aiEvalDeleteBtn.addEventListener("click", async () => {
+      state.aiOverallReview = "";
+      state.aiOverallReviewMeta = null;
+      renderAiOverallEvalCard();
+      await saveLibraryToIDB();
+      triggerAutoSyncDebounced();
+      showToast("AI 시험 총평이 삭제되었습니다.", "info");
+    });
+    els.aiAutoEvalCheckbox.addEventListener("change", (e) => {
+      aiConfig.autoEvalOnFinish = Boolean(e.target.checked);
+      saveAiConfig();
+      showToast(
+        aiConfig.autoEvalOnFinish
+          ? "시험 완료 시 AI 총평이 자동 생성되도록 설정했습니다."
+          : "AI 총평 자동 생성을 해제했습니다.",
+        "info"
+      );
     });
     els.toggleAiKeyVisBtn.addEventListener("click", () => {
       els.aiApiKeyInput.type = els.aiApiKeyInput.type === "password" ? "text" : "password";
     });
     els.saveAiSettingsBtn.addEventListener("click", () => {
       aiConfig = {
+        ...aiConfig,
         provider: els.aiProviderSelect.value,
         apiKey: els.aiApiKeyInput.value.trim(),
         model: els.aiModelInput.value.trim(),
@@ -2732,7 +2450,7 @@ ${q.rawText ? `\n[추출된 문제 텍스트]\n${q.rawText}\n` : ""}
       showToast("AI 설정이 저장되었습니다.", "success");
     });
     els.resetAiSettingsBtn.addEventListener("click", () => {
-      aiConfig = { provider: "gemini", apiKey: "", model: "gemini-2.5-flash", baseUrl: "", sendImages: true, style: "detailed" };
+      aiConfig = { provider: "gemini", apiKey: "", model: "gemini-2.5-flash", baseUrl: "", sendImages: true, style: "detailed", autoEvalOnFinish: false };
       saveAiConfig();
       openAiModal();
       showToast("AI 설정이 초기화되었습니다.", "info");
