@@ -169,14 +169,14 @@
           <span>결과</span>
         </button>
 
-        <button id="toggle-omr-btn" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition" title="문항 목록 열기/닫기">
+        <button id="toggle-omr-btn" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition" title="문항 빠른 이동 목록">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h7" />
           </svg>
           <span>목록</span>
         </button>
 
-        <button id="open-tools-menu-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-800 hover:bg-slate-900 text-white shadow-2xs transition" title="시험 편집 · AI · 클라우드 동기화 도구">
+        <button id="open-tools-menu-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-800 hover:bg-slate-900 text-white shadow-2xs transition" title="정답표, 시대 구간, AI 설정, 클라우드 동기화, 초기화">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
           </svg>
@@ -185,21 +185,43 @@
       </div>
     </div>
 
-    <!-- 1줄 가로 스크롤 서브 바: 회차 선택 + 정렬 + 시대별/오답 필터 칩 -->
+    <!-- 서브 바: 회차 선택·정렬 + 좌우 슬라이드 시대별/오답 필터 칩 -->
     <div class="bg-slate-50/95 border-t border-slate-200/80">
-      <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
-        <select id="exam-switcher" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 shrink-0 max-w-[165px] sm:max-w-[230px] truncate">
-          <option value="default_81">제81회 한능검 심화</option>
-        </select>
-        <select id="exam-sort-select" title="업로드한 회차 목록 정렬" class="bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 focus:outline-none focus:border-indigo-500 shrink-0">
-          <option value="round_desc">↕ 회차 최신순</option>
-          <option value="round_asc">↕ 회차 오래된순</option>
-          <option value="recent">↕ 최근 사용순</option>
-          <option value="name_asc">↕ 이름순</option>
-          <option value="progress_asc">↕ 덜 푼 순</option>
-        </select>
-        <div class="h-4 w-px bg-slate-300 shrink-0"></div>
-        <div id="era-filter-tabs" class="flex items-center gap-1.5 shrink-0"></div>
+      <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center gap-2">
+        <!-- 회차 선택 & 정렬 고정 영역 -->
+        <div class="flex items-center gap-1.5 shrink-0">
+          <select id="exam-switcher" class="flex-1 sm:flex-none bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 max-w-[200px] sm:max-w-[220px] truncate">
+            <option value="default_81">제81회 한능검 심화</option>
+          </select>
+          <select id="exam-sort-select" title="업로드한 회차 목록 정렬" class="bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 focus:outline-none focus:border-indigo-500 shrink-0">
+            <option value="round_desc">↕ 회차 최신순</option>
+            <option value="round_asc">↕ 회차 오래된순</option>
+            <option value="recent">↕ 최근 사용순</option>
+            <option value="name_asc">↕ 이름순</option>
+            <option value="progress_asc">↕ 덜 푼 순</option>
+          </select>
+        </div>
+
+        <div class="hidden sm:block h-4 w-px bg-slate-300 shrink-0"></div>
+
+        <!-- 좌우 슬라이드 가능한 시대별/오답 필터 영역 -->
+        <div class="relative flex-1 min-w-0 flex items-center">
+          <button id="era-scroll-left-btn" type="button" aria-label="이전 시대 필터 보기" class="hidden absolute left-0 z-10 h-7 w-7 rounded-full bg-white/95 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 shadow-sm flex items-center justify-center transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+
+          <div id="era-scroll-viewport" class="w-full overflow-x-auto no-scrollbar scroll-smooth cursor-grab active:cursor-grabbing select-none py-0.5">
+            <div id="era-filter-tabs" class="flex items-center gap-1.5 w-max px-0.5"></div>
+          </div>
+
+          <button id="era-scroll-right-btn" type="button" aria-label="다음 시대 필터 보기" class="hidden absolute right-0 z-10 h-7 w-7 rounded-full bg-white/95 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 shadow-sm flex items-center justify-center transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
 
@@ -1126,6 +1148,9 @@
       deleteExamBtn: document.getElementById("delete-exam-btn"),
       examSwitcher: document.getElementById("exam-switcher"),
       examSortSelect: document.getElementById("exam-sort-select"),
+      eraScrollViewport: document.getElementById("era-scroll-viewport"),
+      eraScrollLeftBtn: document.getElementById("era-scroll-left-btn"),
+      eraScrollRightBtn: document.getElementById("era-scroll-right-btn"),
       eraFilterTabs: document.getElementById("era-filter-tabs"),
       progressBar: document.getElementById("progress-bar"),
       toastBanner: document.getElementById("toast-banner"),
@@ -1515,9 +1540,98 @@
           els.mobileBottomBar.classList.remove("hidden");
           renderEraFilterTabs();
           renderQuestion();
+          btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
         });
         els.eraFilterTabs.appendChild(btn);
       });
+
+      requestAnimationFrame(updateEraScrollButtons);
+    }
+
+    // 시대 필터 좌우 슬라이드 버튼 표시 갱신 및 조작(버튼 · 휠 · 드래그) 초기화
+    function updateEraScrollButtons() {
+      const vp = els.eraScrollViewport;
+      if (!vp || !els.eraScrollLeftBtn || !els.eraScrollRightBtn) return;
+      const canLeft = vp.scrollLeft > 4;
+      const canRight = vp.scrollLeft + vp.clientWidth < vp.scrollWidth - 4;
+      els.eraScrollLeftBtn.classList.toggle("hidden", !canLeft);
+      els.eraScrollRightBtn.classList.toggle("hidden", !canRight);
+    }
+
+    function initEraTabsSlider() {
+      const vp = els.eraScrollViewport;
+      if (!vp) return;
+
+      // 1. 좌/우 화살표 버튼 클릭 슬라이드
+      if (els.eraScrollLeftBtn) {
+        els.eraScrollLeftBtn.addEventListener("click", () => {
+          vp.scrollBy({ left: -220, behavior: "smooth" });
+        });
+      }
+      if (els.eraScrollRightBtn) {
+        els.eraScrollRightBtn.addEventListener("click", () => {
+          vp.scrollBy({ left: 220, behavior: "smooth" });
+        });
+      }
+
+      // 2. 마우스 휠로 좌우 스크롤
+      vp.addEventListener("wheel", (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          const maxScroll = vp.scrollWidth - vp.clientWidth;
+          if (maxScroll > 0) {
+            e.preventDefault();
+            vp.scrollLeft += e.deltaY;
+            updateEraScrollButtons();
+          }
+        }
+      }, { passive: false });
+
+      // 3. PC 마우스 드래그 슬라이드
+      let isDown = false;
+      let startX = 0;
+      let startScrollLeft = 0;
+      let dragged = false;
+
+      vp.addEventListener("mousedown", (e) => {
+        isDown = true;
+        dragged = false;
+        startX = e.pageX - vp.offsetLeft;
+        startScrollLeft = vp.scrollLeft;
+        vp.classList.remove("scroll-smooth");
+      });
+
+      window.addEventListener("mousemove", (e) => {
+        if (!isDown) return;
+        const x = e.pageX - vp.offsetLeft;
+        const walk = x - startX;
+        if (Math.abs(walk) > 5) dragged = true;
+        if (dragged) {
+          e.preventDefault();
+          vp.scrollLeft = startScrollLeft - walk;
+          updateEraScrollButtons();
+        }
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (!isDown) return;
+        isDown = false;
+        vp.classList.add("scroll-smooth");
+        if (dragged) {
+          setTimeout(() => { dragged = false; }, 50);
+        }
+      });
+
+      // 드래그 직후 버튼 오클릭 방지
+      vp.addEventListener("click", (e) => {
+        if (dragged) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true);
+
+      vp.addEventListener("scroll", updateEraScrollButtons, { passive: true });
+      window.addEventListener("resize", updateEraScrollButtons);
+      requestAnimationFrame(updateEraScrollButtons);
     }
 
     function activateExam(examId, persist = true) {
@@ -3635,6 +3749,7 @@ ${ptLines}
       updateStatusDots();
       renderExamSwitcher();
       renderEraFilterTabs();
+      initEraTabsSlider();
       renderQuestion();
       await loadLibraryFromIDB();
       if (syncConfig.autoSync && syncConfig.token && syncConfig.gistId) {
