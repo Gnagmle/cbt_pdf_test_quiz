@@ -877,6 +877,25 @@
       return "현대사";
     }
 
+    function normalizeEraName(era, num = 1) {
+      const s = String(era || "").replace(/\s+/g, "");
+      if (ERAS.includes(s)) return s;
+      if (/선사|고대|삼국|남북국|고조선/.test(s)) return "선사~고대";
+      if (/고려/.test(s)) return "고려";
+      if (/조선/.test(s)) return "조선";
+      if (/개항|근대|대한제국/.test(s)) return "개항기";
+      if (/일제|강점/.test(s)) return "일제강점기";
+      if (/현대/.test(s)) return "현대사";
+      return getDefault81Era(num);
+    }
+
+    function normalizeExamEras(exam) {
+      if (!exam || !Array.isArray(exam.questions)) return;
+      exam.questions.forEach(q => {
+        q.era = normalizeEraName(q.era, q.num);
+      });
+    }
+
     const DEFAULT_81_QUESTIONS = DEFAULT_81_ANSWERS.map((answer, idx) => {
       const num = idx + 1;
       const points = DEFAULT_81_POINTS[idx] || 2;
@@ -1070,8 +1089,9 @@
         });
         if (saved && saved.exams && Object.keys(saved.exams).length > 0) {
           if (!saved.exams[DEFAULT_EXAM_ID]) saved.exams[DEFAULT_EXAM_ID] = library.exams[DEFAULT_EXAM_ID];
+          Object.values(saved.exams).forEach(normalizeExamEras);
           library = saved;
-          const targetId = library.exams[library.activeExamId] ? library.activeExamId : DEFAULT_EXAM_ID;
+          const targetId = library.exams[library.activeExamId] ? library.exams[library.activeExamId] ? library.activeExamId : DEFAULT_EXAM_ID : DEFAULT_EXAM_ID;
           activateExam(targetId, false);
         }
       } catch (err) {
@@ -1354,13 +1374,14 @@
       const f = state.activeFilter;
       const indices = [];
       state.questions.forEach((q, idx) => {
+        const era = normalizeEraName(q.era, q.num);
         if (f === "all") indices.push(idx);
         else if (f === "modern_focus") {
-          if (["개항기", "일제강점기", "현대사"].includes(q.era)) indices.push(idx);
+          if (["개항기", "일제강점기", "현대사"].includes(era)) indices.push(idx);
         } else if (f === "wrong_only") {
           const picked = state.userAnswers[idx];
           if (picked !== null && picked !== q.answer) indices.push(idx);
-        } else if (q.era === f) {
+        } else if (era === f) {
           indices.push(idx);
         }
       });
@@ -1465,7 +1486,10 @@
         { id: "all", label: `전체 (${state.questions.length})` },
         { id: "modern_focus", label: "🔥 개항기~현대사" },
         { id: "wrong_only", label: `❌ 오답만 (${wrong})` },
-        ...ERAS.map(e => ({ id: e, label: e }))
+        ...ERAS.map(e => {
+          const cnt = state.questions.filter(q => normalizeEraName(q.era, q.num) === e).length;
+          return { id: e, label: `${e} (${cnt})` };
+        })
       ];
 
       els.eraFilterTabs.innerHTML = "";
@@ -1499,6 +1523,7 @@
     function activateExam(examId, persist = true) {
       const target = library.exams[examId] || library.exams[DEFAULT_EXAM_ID];
       if (!target) return;
+      normalizeExamEras(target);
       if (!Array.isArray(target.userAnswers) || target.userAnswers.length !== target.questions.length) {
         target.userAnswers = new Array(target.questions.length).fill(null);
       }
@@ -1573,9 +1598,11 @@
 
       els.examTitle.textContent = state.examTitle;
       els.examSubtitle.textContent = `심화 ${total}문항 · 100점 만점 · 현재 ${scaledScore}점`;
-      els.questionBadge.textContent = `${q.num}번 / ${total}`;
+      els.questionBadge.textContent = state.activeFilter === "all"
+        ? `${q.num}번 / ${total}`
+        : `${q.num}번 (필터 ${posInFilter + 1}/${indices.length})`;
       els.questionPointsBadge.textContent = `${q.points || 2}점`;
-      els.questionEraBadge.textContent = q.era || "미분류";
+      els.questionEraBadge.textContent = normalizeEraName(q.era, q.num);
       els.solvedCount.textContent = String(solved);
       els.totalCount.textContent = String(total);
       els.scoreNow.textContent = String(scaledScore);
@@ -1787,7 +1814,7 @@
       // 시대별 통계 표
       els.eraStatsTbody.innerHTML = "";
       ERAS.forEach(era => {
-        const eraQs = state.questions.map((q, idx) => ({ q, idx })).filter(item => item.q.era === era);
+        const eraQs = state.questions.map((q, idx) => ({ q, idx })).filter(item => normalizeEraName(item.q.era, item.q.num) === era);
         if (eraQs.length === 0) return;
         let c = 0, ep = 0, tp = 0;
         eraQs.forEach(({ q, idx }) => {
@@ -2824,6 +2851,7 @@
 
         const merged = { ...library.exams };
         for (const [id, rExam] of Object.entries(remote.exams)) {
+          normalizeExamEras(rExam);
           const lExam = merged[id];
           if (!lExam || (rExam.updatedAt || 0) >= (lExam.updatedAt || 0)) {
             merged[id] = rExam;
