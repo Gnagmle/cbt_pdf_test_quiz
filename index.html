@@ -44,6 +44,16 @@
     .pb-safe {
       padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.65rem);
     }
+    /* 가로 스크롤 시대 필터 칩 스크롤바 숨김 */
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes slideUpSheet {
+      from { transform: translateY(100%); opacity: 0.6; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .animate-sheet-up {
+      animation: slideUpSheet 0.2s ease-out forwards;
+    }
     /* AI 마크다운 해설 렌더링 스타일 */
     .ai-markdown h1, .ai-markdown h2, .ai-markdown h3, .ai-markdown h4 {
       font-weight: 700;
@@ -93,116 +103,82 @@
 </head>
 <body class="min-h-screen flex flex-col justify-between selection:bg-indigo-100 selection:text-indigo-900 pb-20 sm:pb-0">
 
-  <!-- 상단 헤더 바 -->
+  <!-- 숨겨진 파일 입력 (PDF 업로드 / JSON 복원) -->
+  <input id="pdf-upload" type="file" accept="application/pdf" class="hidden" />
+  <input id="import-json-input" type="file" accept="application/json,.json" class="hidden" />
+
+  <!-- 상단 헤더 바 (1줄 슬림 구조) -->
   <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-    <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5">
+    <div class="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2.5">
+      <!-- 좌측: 로고 배지 + 시험 제목 + 상태 인디케이터 점 -->
       <div class="flex items-center gap-2.5 min-w-0 flex-1">
-        <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-sm sm:text-base shadow-xs shrink-0">
+        <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-extrabold text-[11px] sm:text-xs tracking-tight shadow-xs shrink-0">
           한능검
         </div>
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
-            <h1 id="exam-title" class="text-sm sm:text-lg font-bold text-slate-900 leading-tight truncate">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <h1 id="exam-title" class="text-sm sm:text-base font-bold text-slate-900 leading-tight truncate">
               제81회 한국사능력검정시험 (심화)
             </h1>
-            <span id="sync-status-pill" class="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-500 shrink-0">
-              로컬 저장됨
-            </span>
+            <!-- AI / 동기화 미니 상태 점 -->
+            <span id="ai-status-dot" class="w-2 h-2 rounded-full bg-slate-300 shrink-0 transition-colors" title="AI 해설 연결 상태"></span>
+            <span id="sync-status-dot" class="w-2 h-2 rounded-full bg-slate-300 shrink-0 transition-colors" title="클라우드 동기화 상태"></span>
           </div>
-          <p id="exam-subtitle" class="text-[11px] sm:text-xs text-slate-500 truncate">
-            한능검 심화 기출문제 실전 연습 · 총 50문항 (100점 만점)
+          <p id="exam-subtitle" class="text-[11px] text-slate-500 truncate mt-0.5">
+            총 50문항 (100점 만점) · <span id="sync-status-pill" class="font-medium text-slate-500">로컬 저장됨</span>
           </p>
         </div>
       </div>
 
-      <!-- 우측 컨트롤 버튼 그룹 -->
-      <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-        <!-- AI 해설 설정 -->
-        <button id="open-ai-modal-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-violet-50 hover:bg-violet-100 text-violet-800 transition border border-violet-200" title="AI API 키 및 호출 모델 설정">
-          <span id="ai-status-dot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0 transition-colors"></span>
-          <span class="hidden md:inline">✨ AI 해설 설정</span>
-          <span class="md:hidden">✨ AI</span>
-        </button>
-
-        <!-- 클라우드 동기화 (GitHub Gist) -->
-        <button id="open-sync-modal-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-sky-50 hover:bg-sky-100 text-sky-800 transition border border-sky-200" title="PC·휴대폰 기기 간 GitHub Gist 동기화">
-          <svg class="w-4 h-4 text-sky-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
-          </svg>
-          <span class="hidden md:inline">클라우드 동기화</span>
-          <span class="md:hidden">동기화</span>
-        </button>
-
-        <!-- 시대 구간 설정 -->
-        <button id="open-era-modal-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 transition border border-teal-200" title="시대별 문항 구간 확인 및 수정">
-          <span class="hidden sm:inline">시대 구간</span>
-          <span class="sm:hidden">시대</span>
-        </button>
-
-        <!-- 풀이 초기화 -->
-        <button id="open-reset-modal-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 transition border border-rose-200" title="풀이 기록 초기화">
-          <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          <span class="hidden sm:inline">초기화</span>
-        </button>
-
-        <!-- 채점/결과 보기 -->
-        <button id="open-result-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition border border-emerald-200" title="채점 결과 및 시대별 성적 리포트">
-          <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <span class="hidden md:inline">채점/결과</span>
-          <span class="md:hidden">결과</span>
-        </button>
-
-        <!-- 정답·배점 수정 -->
-        <button id="open-answer-modal-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-amber-50 hover:bg-amber-100 text-amber-800 transition border border-amber-200">
-          <span class="hidden sm:inline">정답·배점표</span>
-          <span class="sm:hidden">정답표</span>
-        </button>
-
-        <!-- PDF 불러오기 -->
-        <label for="pdf-upload" class="cursor-pointer inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 transition border border-slate-200">
+      <!-- 우측: 핵심 버튼 3개 + 통합 도구 메뉴 1개 (겹침/줄바꿈 방지) -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
+        <!-- 1. PDF 불러오기 -->
+        <label for="pdf-upload" class="cursor-pointer inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition border border-slate-200 whitespace-nowrap" title="한능검 기출 PDF 불러오기">
           <svg class="w-4 h-4 text-indigo-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
           </svg>
-          <span class="hidden sm:inline">PDF 불러오기</span>
-          <span class="sm:hidden">PDF</span>
-          <input id="pdf-upload" type="file" accept="application/pdf" class="hidden" />
+          <span>PDF</span>
         </label>
 
-        <!-- 문항 현황 (OMR) -->
-        <button id="toggle-omr-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition border border-indigo-200">
+        <!-- 2. 채점/결과 보기 -->
+        <button id="open-result-btn" type="button" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition border border-emerald-200 whitespace-nowrap" title="성적 리포트 및 오답 노트 보기">
+          <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span>결과</span>
+        </button>
+
+        <!-- 3. 문항 목록 (OMR) - 모바일은 하단 고정 바에 상시 배치되어 헤더 공간 확보 -->
+        <button id="toggle-omr-btn" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition border border-indigo-200 whitespace-nowrap" title="문항 현황(OMR) 열기/닫기">
           <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h7" />
           </svg>
-          <span class="hidden sm:inline">문항 현황</span>
-          <span class="sm:hidden">목록</span>
+          <span>목록</span>
+        </button>
+
+        <!-- 4. 통합 도구 메뉴 토글 버튼 -->
+        <button id="toggle-tools-menu-btn" type="button" aria-expanded="false" aria-haspopup="true" class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-slate-800 hover:bg-slate-900 text-white transition shadow-2xs whitespace-nowrap" title="시험 설정, AI·클라우드, 백업 도구">
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+          <span>도구</span>
         </button>
       </div>
     </div>
 
-    <!-- 저장된 시험 회차 선택 & JSON 백업 툴바 -->
-    <div class="bg-slate-50/90 border-t border-slate-200/80">
-      <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div class="flex items-center gap-2 min-w-0 flex-1">
-          <label for="exam-switcher" class="font-bold text-slate-600 shrink-0">회차 선택:</label>
-          <select id="exam-switcher" class="max-w-xs sm:max-w-md w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:border-indigo-500 truncate"></select>
-          <button id="delete-exam-btn" type="button" class="hidden px-2 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 font-semibold shrink-0 transition">
-            삭제
-          </button>
+    <!-- 헤더 하단 콤팩트 서브 바: 회차 선택 + 가로 스크롤 시대 필터 칩 -->
+    <div class="bg-slate-50/95 border-t border-slate-200/80">
+      <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center gap-2">
+        <!-- 시험 회차 선택 -->
+        <div class="flex items-center gap-1.5 shrink-0 sm:max-w-[230px] w-full">
+          <label for="exam-switcher" class="text-[11px] font-bold text-slate-500 shrink-0">회차</label>
+          <select id="exam-switcher" class="flex-1 min-w-0 bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500 truncate"></select>
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button id="export-json-btn" type="button" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 font-medium transition">
-            JSON 내보내기
-          </button>
-          <label for="import-json-input" class="cursor-pointer px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 font-medium transition">
-            JSON 가져오기
-            <input id="import-json-input" type="file" accept="application/json,.json" class="hidden" />
-          </label>
-        </div>
+        <div class="hidden sm:block w-px h-5 bg-slate-200 shrink-0"></div>
+
+        <!-- 가로 스크롤 가능한 시대 필터 칩 -->
+        <div id="era-filter-tabs" class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap no-scrollbar py-0.5 flex-1 min-w-0"></div>
       </div>
     </div>
 
@@ -212,6 +188,105 @@
     </div>
   </header>
 
+  <!-- 통합 도구 메뉴 (데스크톱: 우측 상단 드롭다운 / 모바일: 하단 바텀 시트) -->
+  <div id="tools-menu-backdrop" class="hidden fixed inset-0 z-40 bg-slate-900/40 sm:bg-transparent backdrop-blur-[1px] sm:backdrop-blur-none">
+    <div id="tools-menu-panel" class="fixed inset-x-0 bottom-0 sm:inset-auto sm:top-16 sm:right-4 md:right-8 z-50 bg-white rounded-t-3xl sm:rounded-2xl sm:w-80 shadow-2xl border border-slate-200 overflow-hidden animate-sheet-up sm:animate-fade-in">
+      <!-- 모바일 드래그 핸들 & 헤더 -->
+      <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-extrabold text-slate-900">도구 및 설정</span>
+        </div>
+        <button id="close-tools-menu-btn" type="button" class="text-slate-400 hover:text-slate-700 p-1 rounded-lg text-sm font-bold">✕</button>
+      </div>
+
+      <div class="p-3 sm:p-3.5 space-y-3.5 max-h-[75vh] overflow-y-auto pb-safe sm:pb-3.5">
+        <!-- 섹션 1: 시험 설정 & 편집 -->
+        <div>
+          <div class="px-2 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">시험 설정 &amp; 편집</div>
+          <div class="space-y-1">
+            <button id="open-answer-modal-btn" type="button" class="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl hover:bg-amber-50/80 text-left transition group">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center text-sm shrink-0">📝</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-amber-900">정답·배점표 확인/수정</div>
+                  <div class="text-[11px] text-slate-500 truncate">50문항 정답 및 1~3점 배점 일괄 편집</div>
+                </div>
+              </div>
+            </button>
+
+            <button id="open-era-modal-btn" type="button" class="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl hover:bg-teal-50/80 text-left transition group">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-lg bg-teal-100 text-teal-700 flex items-center justify-center text-sm shrink-0">🏷️</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-teal-900">시대 구간 편집</div>
+                  <div class="text-[11px] text-slate-500 truncate">6개 시대 경계 수정 및 AI 자동 분류</div>
+                </div>
+              </div>
+            </button>
+
+            <button id="open-reset-modal-btn" type="button" class="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl hover:bg-rose-50/80 text-left transition group">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center text-sm shrink-0">🔄</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-rose-900">풀이 기록 초기화</div>
+                  <div class="text-[11px] text-slate-500 truncate">전체 초기화 · 오답만 재도전 · 선택 취소</div>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100"></div>
+
+        <!-- 섹션 2: AI & 클라우드 연동 -->
+        <div>
+          <div class="px-2 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">AI &amp; 클라우드 연동</div>
+          <div class="space-y-1">
+            <button id="open-ai-modal-btn" type="button" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl hover:bg-violet-50/80 text-left transition group">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-lg bg-violet-100 text-violet-700 flex items-center justify-center text-sm shrink-0">✨</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-violet-900">AI 해설 설정</div>
+                  <div class="text-[11px] text-slate-500 truncate">Gemini · OpenAI · Claude API 연결</div>
+                </div>
+              </div>
+              <span id="menu-ai-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 shrink-0">미설정</span>
+            </button>
+
+            <button id="open-sync-modal-btn" type="button" class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl hover:bg-sky-50/80 text-left transition group">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-sm shrink-0">☁️</span>
+                <div class="min-w-0">
+                  <div class="text-xs sm:text-sm font-bold text-slate-800 group-hover:text-sky-900">클라우드 동기화</div>
+                  <div class="text-[11px] text-slate-500 truncate">GitHub Gist로 PC·모바일 연동</div>
+                </div>
+              </div>
+              <span id="menu-sync-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 shrink-0">로컬</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100"></div>
+
+        <!-- 섹션 3: 데이터 백업 관리 -->
+        <div>
+          <div class="px-2 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">데이터 백업 관리</div>
+          <div class="grid grid-cols-2 gap-1.5 px-1">
+            <button id="export-json-btn" type="button" class="flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
+              <span>⬇ JSON 내보내기</span>
+            </button>
+            <label for="import-json-input" class="cursor-pointer flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition">
+              <span>⬆ JSON 가져오기</span>
+            </label>
+          </div>
+          <button id="delete-exam-btn" type="button" class="hidden mt-2 w-full py-2 px-3 rounded-xl text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition">
+            🗑️ 현재 선택한 회차 삭제
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 안내 메시지 배너 (alert 대체용) -->
   <div id="toast-banner" class="hidden max-w-4xl mx-auto w-full px-3 sm:px-4 pt-3">
     <div id="toast-content" class="rounded-xl px-4 py-3 text-xs sm:text-sm font-medium flex items-center justify-between shadow-xs border"></div>
@@ -219,9 +294,6 @@
 
   <!-- 메인 컨테이너 -->
   <main class="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6">
-
-    <!-- 시대별 필터 탭 -->
-    <div id="era-filter-tabs" class="mb-4 flex flex-wrap items-center gap-1.5 sm:gap-2"></div>
 
     <!-- OMR / 문항 바로가기 드로어 패널 -->
     <section id="omr-panel" class="hidden mb-5 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs animate-fade-in">
@@ -407,8 +479,8 @@
             <thead class="bg-slate-100 text-slate-700 font-bold">
               <tr>
                 <th class="py-2.5 px-3 text-left">시대</th>
-                <th class="py-2.5 px-3">문항 수</th>
-                <th class="py-2.5 px-3">정답 / 풀이</th>
+                <th class="py-2.5 px-3">문항 범위</th>
+                <th class="py-2.5 px-3">정답 / 전체</th>
                 <th class="py-2.5 px-3">정답률</th>
                 <th class="py-2.5 px-3">득점 / 배점</th>
               </tr>
@@ -468,10 +540,12 @@
   <!-- 모바일 전용 하단 고정 내비게이션 바 -->
   <nav id="mobile-bottom-bar" class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-3 pt-2.5 pb-safe shadow-lg">
     <div class="flex items-center justify-between gap-2 max-w-lg mx-auto">
-      <button id="mobile-prev-btn" type="button" class="flex-1 py-3 px-3 rounded-xl text-sm font-bold text-slate-700 bg-slate-100 active:bg-slate-200 disabled:opacity-40 transition">← 이전</button>
-      <button id="mobile-omr-btn" type="button" class="flex-1 py-3 px-3 rounded-xl text-sm font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 active:bg-indigo-100 transition">문항 목록</button>
-      <button id="mobile-next-btn" type="button" class="flex-[1.3] py-3 px-4 rounded-xl text-sm font-bold text-white bg-indigo-600 active:bg-indigo-700 shadow-xs transition flex items-center justify-center gap-1">
-        <span id="mobile-next-btn-text">다음 문제</span>
+      <button id="mobile-prev-btn" type="button" class="flex-1 py-3 px-2.5 rounded-xl text-sm font-bold text-slate-700 bg-slate-100 active:bg-slate-200 disabled:opacity-40 transition">← 이전</button>
+      <button id="mobile-omr-btn" type="button" class="flex-1 py-3 px-2.5 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 active:bg-indigo-100 transition truncate">
+        <span id="mobile-omr-label">목록 (1/50)</span>
+      </button>
+      <button id="mobile-next-btn" type="button" class="flex-[1.2] py-3 px-3 rounded-xl text-sm font-bold text-white bg-indigo-600 active:bg-indigo-700 shadow-xs transition flex items-center justify-center gap-1">
+        <span id="mobile-next-btn-text">다음</span>
         <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
         </svg>
@@ -865,6 +939,13 @@
       examTitle: document.getElementById("exam-title"),
       examSubtitle: document.getElementById("exam-subtitle"),
       syncStatusPill: document.getElementById("sync-status-pill"),
+      syncStatusDot: document.getElementById("sync-status-dot"),
+      menuAiBadge: document.getElementById("menu-ai-badge"),
+      menuSyncBadge: document.getElementById("menu-sync-badge"),
+      toggleToolsMenuBtn: document.getElementById("toggle-tools-menu-btn"),
+      toolsMenuBackdrop: document.getElementById("tools-menu-backdrop"),
+      toolsMenuPanel: document.getElementById("tools-menu-panel"),
+      closeToolsMenuBtn: document.getElementById("close-tools-menu-btn"),
       examSwitcher: document.getElementById("exam-switcher"),
       deleteExamBtn: document.getElementById("delete-exam-btn"),
       exportJsonBtn: document.getElementById("export-json-btn"),
@@ -898,6 +979,7 @@
       nextBtnText: document.getElementById("next-btn-text"),
       mobilePrevBtn: document.getElementById("mobile-prev-btn"),
       mobileOmrBtn: document.getElementById("mobile-omr-btn"),
+      mobileOmrLabel: document.getElementById("mobile-omr-label"),
       mobileNextBtn: document.getElementById("mobile-next-btn"),
       mobileNextBtnText: document.getElementById("mobile-next-btn-text"),
       mobileBottomBar: document.getElementById("mobile-bottom-bar"),
@@ -1027,17 +1109,44 @@
     }
 
     function updateSyncStatusUI(text, color = "slate") {
-      const badgeStyles = {
-        slate: "bg-slate-100 text-slate-600",
+      const dotColors = {
+        slate: "bg-slate-300",
+        sky: "bg-sky-500 animate-pulse",
+        emerald: "bg-emerald-500",
+        rose: "bg-rose-500"
+      };
+      const badgeColors = {
+        slate: "bg-slate-100 text-slate-500",
         sky: "bg-sky-100 text-sky-800",
         emerald: "bg-emerald-100 text-emerald-800",
         rose: "bg-rose-100 text-rose-800"
       };
       if (els.syncStatusPill) {
-        els.syncStatusPill.className = `hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${badgeStyles[color] || badgeStyles.slate}`;
         els.syncStatusPill.textContent = text;
       }
+      if (els.syncStatusDot) {
+        els.syncStatusDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${dotColors[color] || dotColors.slate}`;
+        els.syncStatusDot.title = `동기화 상태: ${text}`;
+      }
+      if (els.menuSyncBadge) {
+        els.menuSyncBadge.className = `px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${badgeColors[color] || badgeColors.slate}`;
+        els.menuSyncBadge.textContent = color === "emerald" ? "연동됨" : (color === "sky" ? "진행중" : (color === "rose" ? "오류" : "로컬"));
+      }
       if (els.syncModalStatus) els.syncModalStatus.textContent = `현재 상태: ${text}`;
+    }
+
+    // 통합 도구 메뉴 열기/닫기
+    function openToolsMenu() {
+      els.toolsMenuBackdrop.classList.remove("hidden");
+      els.toggleToolsMenuBtn.setAttribute("aria-expanded", "true");
+    }
+    function closeToolsMenu() {
+      els.toolsMenuBackdrop.classList.add("hidden");
+      els.toggleToolsMenuBtn.setAttribute("aria-expanded", "false");
+    }
+    function toggleToolsMenu() {
+      if (els.toolsMenuBackdrop.classList.contains("hidden")) openToolsMenu();
+      else closeToolsMenu();
     }
 
     function copyTextToClipboard(text) {
@@ -1075,8 +1184,16 @@
       return modelOk && (keyOk || isLocal);
     }
     function updateAiStatusDot() {
+      const configured = isAiConfigured();
       if (els.aiStatusDot) {
-        els.aiStatusDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${isAiConfigured() ? "bg-emerald-500" : "bg-slate-400"}`;
+        els.aiStatusDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${configured ? "bg-violet-500" : "bg-slate-300"}`;
+        els.aiStatusDot.title = configured ? `AI 연결됨 (${aiConfig.model})` : "AI 미설정";
+      }
+      if (els.menuAiBadge) {
+        els.menuAiBadge.className = configured
+          ? "px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 shrink-0"
+          : "px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 shrink-0";
+        els.menuAiBadge.textContent = configured ? "연결됨" : "미설정";
       }
     }
 
@@ -1232,12 +1349,12 @@
         const isActive = state.activeFilter === t.key;
         if (t.key === "modern_focus") {
           btn.className = isActive
-            ? "px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 text-white shadow-2xs transition"
-            : "px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition";
+            ? "px-2.5 py-1 rounded-full text-xs font-bold bg-rose-600 text-white shadow-2xs shrink-0 transition"
+            : "px-2.5 py-1 rounded-full text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 shrink-0 transition";
         } else {
           btn.className = isActive
-            ? "px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white shadow-2xs transition"
-            : "px-3 py-1.5 rounded-xl text-xs font-semibold bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 transition";
+            ? "px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-600 text-white shadow-2xs shrink-0 transition"
+            : "px-2.5 py-1 rounded-full text-xs font-semibold bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 shrink-0 transition";
         }
         btn.textContent = t.label;
         btn.addEventListener("click", () => {
@@ -1312,8 +1429,13 @@
       const { correct, wrong, solved, score, maxScore } = getStats();
 
       els.examTitle.textContent = state.examTitle;
-      els.examSubtitle.textContent = `한능검 심화 기출문제 · 총 ${state.questions.length}문항 (${maxScore}점 만점)`;
+      const syncText = els.syncStatusPill ? els.syncStatusPill.textContent : "로컬 저장됨";
+      els.examSubtitle.innerHTML = `총 ${state.questions.length}문항 (${maxScore}점 만점) · <span id="sync-status-pill" class="font-medium text-slate-500">${escapeHtml(syncText)}</span>`;
+      els.syncStatusPill = document.getElementById("sync-status-pill");
       els.questionBadge.textContent = `${q.num}번 (${posInFilter + 1} / ${indices.length})`;
+      if (els.mobileOmrLabel) {
+        els.mobileOmrLabel.textContent = `목록 (${posInFilter + 1}/${indices.length})`;
+      }
       els.questionEra.textContent = q.era || "미분류";
       els.questionPoints.textContent = `${q.points || 2}점`;
       els.liveScore.textContent = String(score);
@@ -1419,7 +1541,7 @@
       els.mobilePrevBtn.disabled = isFirst;
       const nextLabel = isLast ? "결과 보기" : "다음 문제";
       els.nextBtnText.textContent = nextLabel;
-      els.mobileNextBtnText.textContent = nextLabel;
+      els.mobileNextBtnText.textContent = isLast ? "결과 보기" : "다음";
 
       renderExamSwitcher();
       renderOMR();
@@ -1509,29 +1631,29 @@
       // 시대별 성적 요약 표
       els.eraStatsTbody.innerHTML = "";
       ERAS.forEach(era => {
-        let eraTotal = 0, eraSolved = 0, eraCorrect = 0, eraPts = 0, eraMaxPts = 0;
+        let eraTotal = 0, eraCorrect = 0, eraPts = 0, eraMaxPts = 0;
+        const eraNums = [];
         state.questions.forEach((q, idx) => {
           if (q.era === era) {
             eraTotal++;
+            eraNums.push(q.num);
             const p = Number(q.points) || 2;
             eraMaxPts += p;
             const picked = state.userAnswers[idx];
-            if (picked !== null) {
-              eraSolved++;
-              if (picked === q.answer) {
-                eraCorrect++;
-                eraPts += p;
-              }
+            if (picked !== null && picked === q.answer) {
+              eraCorrect++;
+              eraPts += p;
             }
           }
         });
+        const rangeText = eraNums.length ? `${Math.min(...eraNums)}~${Math.max(...eraNums)}번` : "-";
         const acc = eraTotal > 0 ? Math.round((eraCorrect / eraTotal) * 100) : 0;
         const accColor = acc >= 60 ? "text-emerald-600 font-bold" : "text-rose-600 font-bold";
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td class="py-2.5 px-3 text-left font-bold text-slate-800">${era}</td>
-          <td class="py-2.5 px-3 text-slate-600">${eraTotal}문항</td>
-          <td class="py-2.5 px-3 text-slate-700">${eraCorrect} / ${eraSolved}</td>
+          <td class="py-2.5 px-3 text-slate-500 text-xs">${rangeText}</td>
+          <td class="py-2.5 px-3 text-slate-700">${eraCorrect} / ${eraTotal}</td>
           <td class="py-2.5 px-3 ${accColor}">${acc}%</td>
           <td class="py-2.5 px-3 text-slate-700">${eraPts} / ${eraMaxPts}점</td>
         `;
@@ -2470,6 +2592,28 @@ ${q.rawText ? `\n[추출된 문제 텍스트]\n${q.rawText}\n` : ""}
     function closeAiModal() { els.aiModal.classList.add("hidden"); }
 
     // 이벤트 바인딩
+    els.toggleToolsMenuBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleToolsMenu();
+    });
+    els.closeToolsMenuBtn.addEventListener("click", closeToolsMenu);
+    els.toolsMenuBackdrop.addEventListener("click", (e) => {
+      if (e.target === els.toolsMenuBackdrop) closeToolsMenu();
+    });
+    // 도구 메뉴 내부 버튼 클릭 시 자동으로 메뉴 닫기
+    [
+      els.openAnswerModalBtn,
+      els.openEraModalBtn,
+      els.openResetModalBtn,
+      els.openAiModalBtn,
+      els.openSyncModalBtn,
+      els.exportJsonBtn,
+      els.deleteExamBtn
+    ].forEach(btn => {
+      if (btn) btn.addEventListener("click", closeToolsMenu);
+    });
+    els.importJsonInput.addEventListener("click", closeToolsMenu);
+
     els.prevBtn.addEventListener("click", goPrevQuestion);
     els.nextBtn.addEventListener("click", goNextQuestion);
     els.mobilePrevBtn.addEventListener("click", goPrevQuestion);
@@ -2627,9 +2771,10 @@ ${q.rawText ? `\n[추출된 문제 텍스트]\n${q.rawText}\n` : ""}
     document.addEventListener("keydown", (e) => {
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const toolsOpen = !els.toolsMenuBackdrop.classList.contains("hidden");
       const modalOpen = [els.answerModal, els.eraModal, els.syncModal, els.resetModal, els.aiModal].some(m => !m.classList.contains("hidden"));
-      if (modalOpen) {
-        if (e.key === "Escape") { closeAnswerModal(); closeEraModal(); closeSyncModal(); closeResetModal(); closeAiModal(); }
+      if (toolsOpen || modalOpen) {
+        if (e.key === "Escape") { closeToolsMenu(); closeAnswerModal(); closeEraModal(); closeSyncModal(); closeResetModal(); closeAiModal(); }
         return;
       }
       if (!els.resultContainer.classList.contains("hidden")) return;
