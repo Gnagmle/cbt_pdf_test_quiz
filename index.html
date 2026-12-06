@@ -2121,9 +2121,10 @@
     }
 
     // =========================================================================
-    // 한능검 2단 PDF 하이브리드 파서 (텍스트 좌표 + 이미지 전용 고속 OCR + 여백 폴백)
+    // 한능검 2단 PDF 하이브리드 파서 (정밀 단조 증가 정합 + 3문항 단 자동 탐지 + 하단 여유 보정)
     // =========================================================================
     function trimCanvasWhitespace(sourceCanvas, sx, sy, sw, sh, pad = 12, maxOutWidth = 960) {
+      if (sw <= 10 || sh <= 10) return null;
       const ctx = sourceCanvas.getContext("2d");
       const imgData = ctx.getImageData(sx, sy, sw, sh).data;
 
@@ -2161,95 +2162,51 @@
       return out.toDataURL("image/jpeg", 0.82);
     }
 
-    // 1) 텍스트 레이어가 존재하는 PDF 파서
-    function parseHanneunggeomTextPdf(pagesData, fallbackTitle) {
-      const foundAnchors = [];
-      for (const page of pagesData) {
-        const midX = page.width * 0.5;
-        const topLimit = page.pageNum === 1 ? page.height * 0.84 : page.height * 0.93;
-        const bottomLimit = page.height * 0.05;
+    // 주어진 (colIdx, yPx) 순서의 후보들 중 문항 번호가 1~50 엄격 오름차순이 되는 최고 점수 부분 수열 선택 (DP)
+    function selectBestMonotonicAnchors(candidates, minSameColGapPx = 180) {
+      if (!candidates.length) return [];
+      const sorted = [...candidates].sort((a, b) => a.colIdx - b.colIdx || a.yPx - b.yPx || b.score - a.score);
+      const n = sorted.length;
+      const dp = new Array(n).fill(0);
+      const prev = new Array(n).fill(-1);
 
-        const cols = [
-          { col: "left", xMin: 0, xMax: midX, maxStartX: midX * 0.25 },
-          { col: "right", xMin: midX, xMax: page.width, maxStartX: midX + (page.width - midX) * 0.25 }
-        ];
-
-        for (const c of cols) {
-          const colTokens = page.tokens
-            .filter(t => t.x >= c.xMin && t.x < c.xMax && t.y <= topLimit && t.y >= bottomLimit)
-            .sort((a, b) => b.y - a.y || a.x - b.x);
-
-          // 줄 단위 묶기
-          const lines = [];
-          for (const t of colTokens) {
-            const last = lines[lines.length - 1];
-            if (last && Math.abs(last.y - t.y) <= 6) {
-              last.tokens.push(t);
-            } else {
-              lines.push({ y: t.y, tokens: [t] });
-            }
-          }
-
-          for (const line of lines) {
-            line.tokens.sort((a, b) => a.x - b.x);
-            const firstTok = line.tokens[0];
-            if (!firstTok || firstTok.x > c.maxStartX) continue;
-            const text = line.tokens.map(t => t.str).join(" ").trim();
-            const m = text.match(/^(\d{1,2})\.\s*/);
-            if (!m) continue;
-            const qNum = parseInt(m[1], 10);
-            if (qNum < 1 || qNum > 50) continue;
-            if (foundAnchors.some(a => a.num === qNum)) continue;
-
-            const ptsMatch = text.match(/\[\s*([1-3])\s*점\s*\]/);
-            foundAnchors.push({
-              num: qNum,
-              page,
-              col: c.col,
-              yPdf: line.y,
-              points: ptsMatch ? parseInt(ptsMatch[1], 10) : 2,
-              textSnippet: text
-            });
+      for (let i = 0; i < n; i++) {
+        dp[i] = sorted[i].score;
+        for (let j = 0; j < i; j++) {
+          const a = sorted[j];
+          const b = sorted[i];
+          if (b.num <= a.num) continue;
+          // 같은 단이면 최소 세로 간격 충족해야 함
+          if (a.colIdx === b.colIdx && (b.yPx - a.yPx) < minSameColGapPx) continue;
+          // 단 번호와 문항 번호 괴리가 너무 크면 배제
+          const colDiff = b.colIdx - a.colIdx;
+          const numDiff = b.num - a.num;
+          if (colDiff === 0 && numDiff > 3) continue;
+          if (numDiff > colDiff * 3 + 3) continue;
+          const candScore = dp[j] + sorted[i].score;
+          if (candScore > dp[i]) {
+            dp[i] = candScore;
+            prev[i] = j;
           }
         }
       }
 
-      if (foundAnchors.length < 30) return null;
-      foundAnchors.sort((a, b) => a.num - b.num);
-
-      const questions = [];
-      for (let i = 0; i < foundAnchors.length; i++) {
-        const cur = foundAnchors[i];
-        const next = foundAnchors[i + 1];
-        const scale = cur.page.scale || 2.0;
-        const midPx = Math.floor(cur.page.canvas.width * 0.5);
-        const sx = cur.col === "left" ? Math.floor(cur.page.canvas.width * 0.03) : midPx + 2;
-        const ex = cur.col === "left" ? midPx - 2 : Math.floor(cur.page.canvas.width * 0.97);
-
-        const topPx = Math.max(0, Math.floor((cur.page.height - (cur.yPdf + 16)) * scale));
-        let bottomPx = Math.floor(cur.page.canvas.height * 0.945);
-        if (next && next.page.pageNum === cur.page.pageNum && next.col === cur.col) {
-          bottomPx = Math.max(topPx + 40, Math.floor((cur.page.height - (next.yPdf + 14)) * scale));
-        }
-
-        const cropUrl = trimCanvasWhitespace(cur.page.canvas, sx, topPx, ex - sx, bottomPx - topPx);
-        questions.push({
-          num: cur.num,
-          era: getDefaultEraByNum(cur.num),
-          points: cur.points || 2,
-          answer: 1,
-          answerMatched: false,
-          explanation: "정답표에서 정답을 입력해 주세요.",
-          fullQuestionCropUrl: cropUrl,
-          fullQuestionCropUrls: cropUrl ? [cropUrl] : [],
-          textSnippet: cur.textSnippet || ""
-        });
+      let bestIdx = 0;
+      for (let i = 1; i < n; i++) {
+        if (dp[i] > dp[bestIdx]) bestIdx = i;
       }
 
-      return { title: fallbackTitle, questions, usedFallback: false };
+      const chain = [];
+      let cur = bestIdx;
+      while (cur !== -1) {
+        chain.push(sorted[cur]);
+        cur = prev[cur];
+      }
+      chain.reverse();
+      return chain;
     }
 
-    // 2) 이미지·윤곽선 전용 PDF 파서 (고속 번호 띠 OCR + 가로 여백 분석 + 순수 여백 폴백)
+    // 가로 흰색 여백 띠 탐지 + 아래쪽 줄이 박스/그림 테두리인지 발문 텍스트인지 판별
     function findHorizontalWhitespaceBands(canvas, sx, sw, topY, bottomY) {
       const ctx = canvas.getContext("2d");
       const sh = bottomY - topY;
@@ -2271,31 +2228,266 @@
 
       const bands = [];
       let inBand = false, start = 0;
+      const leftCheckW = Math.max(16, Math.floor(sw * 0.08));
+
       for (let y = 0; y < sh; y++) {
-        if (isBlankRow[y] && !inBand) { inBand = true; start = y; }
-        else if (!isBlankRow[y] && inBand) {
+        if (isBlankRow[y] && !inBand) {
+          inBand = true;
+          start = y;
+        } else if ((!isBlankRow[y] || y === sh - 1) && inBand) {
           inBand = false;
-          const h = y - start;
-          if (h >= 12) bands.push({ yStart: topY + start, yEnd: topY + y, mid: topY + Math.floor((start + y) / 2), height: h });
+          const end = isBlankRow[y] ? y : y;
+          const h = end - start;
+          if (h >= 10) {
+            // 여백 띠 바로 아래 구간 분석: 좌측 번호 잉크 여부 + 박스/그림 상단 가로선 여부 체크
+            let leftInk = 0;
+            let isBoxOrImageTop = false;
+            const checkStart = Math.min(sh - 1, end + 1);
+            const checkEnd = Math.min(sh, end + 30);
+
+            for (let cy = checkStart; cy < checkEnd; cy += 2) {
+              let rowDark = 0;
+              let rowSamples = 0;
+              for (let cx = 0; cx < sw; cx += 3) {
+                const idx = (cy * sw + cx) * 4;
+                const isDark = data[idx] < 210 || data[idx + 1] < 210 || data[idx + 2] < 210;
+                rowSamples++;
+                if (isDark) {
+                  rowDark++;
+                  if (cx < leftCheckW) leftInk++;
+                }
+              }
+              // 한 행의 52% 이상이 어두우면 발문 텍스트가 아니라 제시문 상자 테두리/그림 상단으로 판별
+              if (rowSamples > 0 && (rowDark / rowSamples) >= 0.52) {
+                isBoxOrImageTop = true;
+              }
+            }
+
+            const hasLeftNumberInk = leftInk >= 5;
+            bands.push({
+              yStart: topY + start,
+              yEnd: topY + end,
+              mid: topY + Math.floor((start + end) / 2),
+              height: h,
+              hasLeftNumberInk,
+              isBoxOrImageTop,
+              looksLikeStem: hasLeftNumberInk && !isBoxOrImageTop
+            });
+          }
         }
       }
       return bands;
     }
 
+    // 특정 세로 구간 [segTop, segBottom]을 count개로 분할할 최적의 Y좌표 배열 반환
+    function pickBestSplitYs(bands, segTop, segBottom, count) {
+      if (count <= 1) return [];
+      const segH = segBottom - segTop;
+      const result = [];
+      for (let k = 1; k < count; k++) {
+        const idealY = segTop + Math.floor((segH * k) / count);
+        // 비대칭 문항 배치(긴 그림 문제 + 짧은 텍스트 문제)를 허용하도록 탐색 반경 확대
+        const searchRadius = Math.max(50, Math.floor(segH * 0.34));
+        const nearby = bands.filter(b => b.mid > segTop + 60 && b.mid < segBottom - 60 && Math.abs(b.mid - idealY) <= searchRadius);
+        if (nearby.length > 0) {
+          // 발문 시작 여부(박스/그림 상단 강력 감점) + 여백 두께 + 이상적 위치 근접도 종합 평가
+          nearby.sort((a, b) => {
+            const scoreA =
+              (a.looksLikeStem ? 85 : (a.hasLeftNumberInk ? 25 : 0))
+              - (a.isBoxOrImageTop ? 95 : 0)
+              + Math.min(a.height, 60) * 1.5
+              - (Math.abs(a.mid - idealY) / searchRadius) * 18;
+            const scoreB =
+              (b.looksLikeStem ? 85 : (b.hasLeftNumberInk ? 25 : 0))
+              - (b.isBoxOrImageTop ? 95 : 0)
+              + Math.min(b.height, 60) * 1.5
+              - (Math.abs(b.mid - idealY) / searchRadius) * 18;
+            return scoreB - scoreA;
+          });
+          result.push(Math.min(nearby[0].yEnd - 4, nearby[0].mid + 4));
+        } else {
+          result.push(idealY);
+        }
+      }
+      return result;
+    }
+
+    // 1) 텍스트 레이어가 존재하는 PDF 파서 (45문항 이상 안정 탐지 + 단조 증가 검증 + 누락 소수 보간)
+    function parseHanneunggeomTextPdf(pagesData, fallbackTitle) {
+      const rawCandidates = [];
+      for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
+        const page = pagesData[pIdx];
+        const midX = page.width * 0.5;
+        const topLimit = page.pageNum === 1 ? page.height * 0.87 : page.height * 0.94;
+        const bottomLimit = page.height * 0.035;
+        const scale = page.scale || 2.0;
+
+        const cols = [
+          { col: "left", colIdx: pIdx * 2, xMin: 0, xMax: midX, maxStartX: midX * 0.22 },
+          { col: "right", colIdx: pIdx * 2 + 1, xMin: midX, xMax: page.width, maxStartX: midX + (page.width - midX) * 0.22 }
+        ];
+
+        for (const c of cols) {
+          const colTokens = page.tokens
+            .filter(t => t.x >= c.xMin && t.x < c.xMax && t.y <= topLimit && t.y >= bottomLimit)
+            .sort((a, b) => b.y - a.y || a.x - b.x);
+
+          const lines = [];
+          for (const t of colTokens) {
+            const last = lines[lines.length - 1];
+            if (last && Math.abs(last.y - t.y) <= 6) last.tokens.push(t);
+            else lines.push({ y: t.y, tokens: [t] });
+          }
+
+          for (const line of lines) {
+            line.tokens.sort((a, b) => a.x - b.x);
+            const firstTok = line.tokens[0];
+            if (!firstTok || firstTok.x > c.maxStartX) continue;
+            const text = line.tokens.map(t => t.str).join(" ").trim();
+            const m = text.match(/^(\d{1,2})\.\s*(.*)$/);
+            if (!m) continue;
+            const qNum = parseInt(m[1], 10);
+            if (qNum < 1 || qNum > 50) continue;
+
+            // 발문 특유의 어미나 배점이 있으면 가산점, 표 안의 단순 숫자("1.")는 낮은 점수
+            const rest = m[2] || "";
+            const hasQuestionCue = /것은\??|옳은|적절|시기|인물|국가|왕|시대|자료|설명|\[\s*[1-3]\s*점\s*\]/.test(rest);
+            const ptsMatch = text.match(/\[\s*([1-3])\s*점\s*\]/);
+            const xOffset = firstTok.x - c.xMin;
+            const yPx = Math.max(0, Math.floor((page.height - (line.y + 16)) * scale));
+
+            rawCandidates.push({
+              num: qNum,
+              colIdx: c.colIdx,
+              page,
+              col: c.col,
+              yPdf: line.y,
+              yPx,
+              points: ptsMatch ? parseInt(ptsMatch[1], 10) : 2,
+              textSnippet: text,
+              score: 60 + (hasQuestionCue ? 40 : 0) - xOffset * 0.3
+            });
+          }
+        }
+      }
+
+      const anchors = selectBestMonotonicAnchors(rawCandidates, 160);
+      // 텍스트 레이어가 불완전해 45개 미만만 잡히면 이미지 OCR 파서로 넘김
+      if (anchors.length < 45) return null;
+
+      // 50문항 전체가 깔끔하게 잡혔거나 1~5개만 빠진 경우 크롭 생성
+      const anchorByNum = new Map(anchors.map(a => [a.num, a]));
+      const totalCols = pagesData.length * 2;
+      const colBuckets = Array.from({ length: totalCols }, () => []);
+      anchors.forEach(a => colBuckets[a.colIdx].push(a));
+
+      // 혹시 1~5개 누락 번호가 있다면 앞뒤 번호 사이 단에 보간
+      for (let num = 1; num <= 50; num++) {
+        if (anchorByNum.has(num)) continue;
+        let prevA = null, nextA = null;
+        for (let k = num - 1; k >= 1; k--) { if (anchorByNum.has(k)) { prevA = anchorByNum.get(k); break; } }
+        for (let k = num + 1; k <= 50; k++) { if (anchorByNum.has(k)) { nextA = anchorByNum.get(k); break; } }
+        let targetColIdx = 0;
+        if (prevA && nextA) {
+          targetColIdx = prevA.colIdx === nextA.colIdx
+            ? prevA.colIdx
+            : (colBuckets[prevA.colIdx].length < 2 ? prevA.colIdx : nextA.colIdx);
+        } else if (prevA) {
+          targetColIdx = Math.min(totalCols - 1, colBuckets[prevA.colIdx].length < 2 ? prevA.colIdx : prevA.colIdx + 1);
+        } else if (nextA) {
+          targetColIdx = Math.max(0, colBuckets[nextA.colIdx].length < 2 ? nextA.colIdx : nextA.colIdx - 1);
+        }
+        colBuckets[targetColIdx].push({ num, colIdx: targetColIdx, yPx: null, points: 2, textSnippet: "" });
+      }
+
+      const questions = [];
+      for (let cIdx = 0; cIdx < totalCols; cIdx++) {
+        const page = pagesData[Math.floor(cIdx / 2)];
+        const isLeft = cIdx % 2 === 0;
+        const w = page.canvas.width;
+        const h = page.canvas.height;
+        const midPx = Math.floor(w * 0.5);
+        const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
+        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
+        const colTop = Math.floor(h * (page.pageNum === 1 ? 0.132 : 0.06));
+        const colBottom = Math.floor(h * 0.958);
+
+        const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
+        if (!items.length) continue;
+
+        const bands = findHorizontalWhitespaceBands(page.canvas, sx, ex - sx, colTop, colBottom);
+        if (items.some(it => it.yPx === null)) {
+          fillMissingYPxInColumn(items, bands, colTop, colBottom);
+        }
+
+        for (let i = 0; i < items.length; i++) {
+          const startY = i === 0 ? Math.max(colTop, Math.min(items[i].yPx, colTop + 40)) : Math.max(colTop, items[i].yPx);
+          const endY = i < items.length - 1 ? Math.max(startY + 40, items[i + 1].yPx - 4) : colBottom;
+          const cropUrl = trimCanvasWhitespace(page.canvas, sx, startY, ex - sx, endY - startY);
+          questions.push({
+            num: items[i].num,
+            era: getDefaultEraByNum(items[i].num),
+            points: items[i].points || 2,
+            answer: 1,
+            answerMatched: false,
+            explanation: "정답표에서 정답을 입력해 주세요.",
+            fullQuestionCropUrl: cropUrl,
+            fullQuestionCropUrls: cropUrl ? [cropUrl] : [],
+            textSnippet: items[i].textSnippet || ""
+          });
+        }
+      }
+
+      questions.sort((a, b) => a.num - b.num);
+      return { title: fallbackTitle, questions, usedFallback: false };
+    }
+
+    // 단 내부에서 yPx가 null인 누락 항목들만 앞뒤 알려진 좌표 사이에서 여백 분할로 보간
+    function fillMissingYPxInColumn(items, bands, colTop, colBottom) {
+      let i = 0;
+      while (i < items.length) {
+        if (items[i].yPx !== null) { i++; continue; }
+        let j = i;
+        while (j < items.length && items[j].yPx === null) j++;
+        const missingCount = j - i;
+        const prevY = i > 0 ? items[i - 1].yPx : colTop;
+        const nextY = j < items.length ? items[j].yPx : colBottom;
+
+        if (i === 0) {
+          // 첫 문항은 단 상단에서 시작, 나머지(missingCount - 1)는 분할점 추정
+          items[0].yPx = colTop;
+          if (missingCount > 1) {
+            const splits = pickBestSplitYs(bands, colTop, nextY, missingCount);
+            for (let k = 1; k < missingCount; k++) {
+              items[k].yPx = splits[k - 1];
+            }
+          }
+        } else {
+          // prevY(직전 문항 시작) ~ nextY(다음 문항 시작 또는 단 하단) 구간을 (missingCount + 1)개로 분할
+          const splits = pickBestSplitYs(bands, prevY, nextY, missingCount + 1);
+          for (let k = 0; k < missingCount; k++) {
+            items[i + k].yPx = splits[k];
+          }
+        }
+        i = j;
+      }
+      items.sort((a, b) => a.yPx - b.yPx);
+    }
+
+    // 2) 이미지·윤곽선 전용 PDF 파서 (전역 단조 증가 OCR + 3문항 단 자동 탐지 폴백)
     async function parseHanneunggeomImagePdf(pagesData, fallbackTitle) {
-      // 24개 단(12페이지 × 좌/우) 목록 생성
       const columns = [];
       for (const page of pagesData) {
         const w = page.canvas.width;
         const h = page.canvas.height;
         const midX = Math.floor(w * 0.5);
-        const topY = Math.floor(h * (page.pageNum === 1 ? 0.14 : 0.065));
-        const bottomY = Math.floor(h * 0.945);
-        columns.push({ page, col: "left", sx: Math.floor(w * 0.03), ex: midX - 4, topY, bottomY });
-        columns.push({ page, col: "right", sx: midX + 4, ex: Math.floor(w * 0.97), topY, bottomY });
+        const topY = Math.floor(h * (page.pageNum === 1 ? 0.132 : 0.06));
+        const bottomY = Math.floor(h * 0.958);
+        columns.push({ page, col: "left", sx: Math.floor(w * 0.025), ex: midX - 3, topY, bottomY });
+        columns.push({ page, col: "right", sx: midX + 3, ex: Math.floor(w * 0.975), topY, bottomY });
       }
 
-      const detectedByNum = new Map();
+      const rawCandidates = [];
       let ocrAvailable = Boolean(window.Tesseract);
 
       if (ocrAvailable) {
@@ -2310,9 +2502,8 @@
             const pct = 28 + Math.round((cIdx / columns.length) * 54);
             showPdfProgress(true, `문제 번호 위치 탐지 중... (${cIdx + 1}/${columns.length}단)`, `${colInfo.page.pageNum}페이지 ${colInfo.col === "left" ? "왼쪽" : "오른쪽"} 단 스캔 중`, pct);
 
-            // 좌측 11% 번호 띠만 2배 확대 + 고대비 이진화
             const colW = colInfo.ex - colInfo.sx;
-            const stripW = Math.max(36, Math.floor(colW * 0.11));
+            const stripW = Math.max(38, Math.floor(colW * 0.105));
             const stripH = colInfo.bottomY - colInfo.topY;
 
             const stripCanvas = document.createElement("canvas");
@@ -2336,60 +2527,141 @@
             const { data } = await worker.recognize(stripCanvas);
             const words = data.words || [];
             const minExpected = Math.max(1, cIdx * 2 - 2);
-            const maxExpected = Math.min(50, (cIdx + 1) * 2 + 4);
+            const maxExpected = Math.min(50, (cIdx + 1) * 2 + 5);
 
             for (const w of words) {
               const clean = (w.text || "").trim();
-              const m = clean.match(/^(\d{1,2})\.?$/);
+              const m = clean.match(/^(\d{1,2})(\.?)$/);
               if (!m) continue;
               const qNum = parseInt(m[1], 10);
               if (qNum < minExpected || qNum > maxExpected) continue;
-              if (detectedByNum.has(qNum)) continue;
+
+              const bboxH = (w.bbox.y1 - w.bbox.y0);
+              if (bboxH < 12 || bboxH > 95) continue;
+
+              const xRatio = w.bbox.x0 / stripCanvas.width;
+              if (xRatio > 0.65) continue; // 단 안쪽(사료/표 내부) 숫자 제외
+
+              const hasDot = m[2] === ".";
+              const conf = typeof w.confidence === "number" ? w.confidence : 50;
               const yOnPage = colInfo.topY + Math.floor(w.bbox.y0 / 2) - 8;
-              detectedByNum.set(qNum, { num: qNum, colIdx: cIdx, yPx: Math.max(colInfo.topY, yOnPage) });
+
+              rawCandidates.push({
+                num: qNum,
+                colIdx: cIdx,
+                yPx: Math.max(colInfo.topY, yOnPage),
+                score: conf + (hasDot ? 45 : 0) - xRatio * 30
+              });
             }
           }
           await worker.terminate();
         } catch (ocrErr) {
-          console.warn("OCR 실행 실패, 순수 여백 분석으로 전환:", ocrErr);
+          console.warn("OCR 실행 실패, 여백 분석으로 전환:", ocrErr);
           if (worker) { try { await worker.terminate(); } catch (_) {} }
           ocrAvailable = false;
         }
       }
 
-      // 단별 문항 배치 결정 (OCR 결과 + 누락 문항 여백 보간 또는 순수 여백 폴백)
-      showPdfProgress(true, "50문항 영역 자동 분할 및 여백 트리밍 중...", "각 문제의 그림과 선지가 잘리지 않도록 정리합니다.", 85);
+      showPdfProgress(true, "50문항 영역 정밀 분할 및 여백 트리밍 중...", "각 문제의 그림과 선지가 잘리지 않도록 정리합니다.", 85);
+
+      // 모든 단의 가로 여백 띠 사전 계산
+      const colBands = columns.map(colInfo =>
+        findHorizontalWhitespaceBands(colInfo.page.canvas, colInfo.sx, colInfo.ex - colInfo.sx, colInfo.topY, colInfo.bottomY)
+      );
+
+      // OCR 후보의 바로 위에 진짜 문제 경계 여백 띠가 있는지 검증하고 경계에 정밀 스냅
+      for (const cand of rawCandidates) {
+        const colInfo = columns[cand.colIdx];
+        const isNearColTop = (cand.yPx - colInfo.topY) <= 55;
+        if (isNearColTop) {
+          cand.score += 40;
+          continue;
+        }
+        const bands = colBands[cand.colIdx];
+        const aboveBand = bands.find(b => b.yEnd >= cand.yPx - 36 && b.yStart <= cand.yPx + 10);
+        if (aboveBand) {
+          cand.score += aboveBand.looksLikeStem ? 55 : (aboveBand.isBoxOrImageTop ? -30 : 25);
+          // 문제 발문 상단이 잘리지 않도록 여백 띠 끝부분으로 스냅
+          cand.yPx = Math.max(colInfo.topY, Math.min(cand.yPx, aboveBand.yEnd - 4));
+        } else {
+          // 위에 여백 띠가 전혀 없으면 사료/표/선지 내부 숫자일 가능성이 높으므로 감점
+          cand.score -= 55;
+        }
+      }
+
+      // 전역 단조 증가(1→50) 최적 앵커 체인 추출
+      const minGapPx = Math.floor((columns[0]?.bottomY - columns[0]?.topY || 1400) * 0.14);
+      const validAnchors = selectBestMonotonicAnchors(rawCandidates, minGapPx);
+      const detectedByNum = new Map(validAnchors.map(a => [a.num, a]));
       const usedFallback = !ocrAvailable || detectedByNum.size < 25;
 
-      // 각 단에 몇 문항이 들어갈지 배정 (총 50문항, 보통 단당 2문항, 일부 3문항)
       const colBuckets = columns.map(() => []);
       if (!usedFallback) {
-        const sortedDetected = [...detectedByNum.values()].sort((a, b) => a.num - b.num);
-        sortedDetected.forEach(item => colBuckets[item.colIdx].push(item));
+        validAnchors.forEach(item => colBuckets[item.colIdx].push({ ...item }));
 
-        // 누락 번호(1~50) 보간: 인접 번호의 단에 끼워넣고 Y좌표는 여백 스캔으로 분할
+        // 누락 번호(1~50)를 앞뒤 확정 앵커의 단 범위에 맞춰 정밀 배치
         for (let num = 1; num <= 50; num++) {
           if (detectedByNum.has(num)) continue;
-          let targetColIdx = Math.min(columns.length - 1, Math.floor(((num - 1) / 50) * columns.length));
-          const prev = detectedByNum.get(num - 1);
-          const next = detectedByNum.get(num + 1);
-          if (prev && next && prev.colIdx === next.colIdx) {
-            targetColIdx = prev.colIdx;
-          } else if (prev && colBuckets[prev.colIdx].length < 2) {
-            targetColIdx = prev.colIdx;
-          } else if (next && colBuckets[next.colIdx].length < 2) {
-            targetColIdx = next.colIdx;
+          let prev = null, next = null;
+          for (let k = num - 1; k >= 1; k--) { if (detectedByNum.has(k)) { prev = detectedByNum.get(k); break; } }
+          for (let k = num + 1; k <= 50; k++) { if (detectedByNum.has(k)) { next = detectedByNum.get(k); break; } }
+
+          let targetColIdx;
+          if (prev && next) {
+            if (prev.colIdx === next.colIdx) {
+              targetColIdx = prev.colIdx;
+            } else {
+              // 두 앵커 사이 단들 중 가장 비어 있는 단 선택
+              const candidatesCols = [];
+              for (let c = prev.colIdx; c <= next.colIdx; c++) candidatesCols.push(c);
+              candidatesCols.sort((a, b) => colBuckets[a].length - colBuckets[b].length || a - b);
+              targetColIdx = candidatesCols[0];
+            }
+          } else if (prev) {
+            targetColIdx = Math.min(columns.length - 1, colBuckets[prev.colIdx].length < 2 ? prev.colIdx : prev.colIdx + 1);
+          } else if (next) {
+            targetColIdx = Math.max(0, colBuckets[next.colIdx].length < 2 ? next.colIdx : next.colIdx - 1);
+          } else {
+            targetColIdx = Math.min(columns.length - 1, Math.floor(((num - 1) / 50) * columns.length));
           }
+
           colBuckets[targetColIdx].push({ num, colIdx: targetColIdx, yPx: null });
         }
       } else {
-        // 순수 여백 폴백: 24개 단에 50문항 균등 분배 (대부분 2문항, 2개 단 3문항)
+        // 순수 여백 폴백: 24개 단(12p) 중 3문항이 들어있는 단(2곳)을 여백 띠 분포로 자동 탐지
+        const extraSlots = Math.max(0, 50 - columns.length * 2);
+        const colCounts = columns.map(() => 2);
+
+        if (extraSlots > 0) {
+          // 1페이지(cIdx 0, 1)는 상단 제목 영역 때문에 3문항이 들어가지 않으므로 2페이지(cIdx >= 2)부터 평가
+          const threeScores = [];
+          for (let cIdx = 2; cIdx < columns.length; cIdx++) {
+            const colInfo = columns[cIdx];
+            const colH = colInfo.bottomY - colInfo.topY;
+            const bands = colBands[cIdx];
+            const y1 = colInfo.topY + Math.floor(colH / 3);
+            const y2 = colInfo.topY + Math.floor((colH * 2) / 3);
+            const rad = Math.floor(colH * 0.14);
+
+            const b1 = bands.filter(b => Math.abs(b.mid - y1) <= rad).sort((a, b) => b.height - a.height)[0];
+            const b2 = bands.filter(b => Math.abs(b.mid - y2) <= rad).sort((a, b) => b.height - a.height)[0];
+
+            let score = 0;
+            if (b1 && b2) {
+              score = Math.min(b1.height, 40) + Math.min(b2.height, 40)
+                + (b1.hasLeftNumberInk ? 35 : 0) + (b2.hasLeftNumberInk ? 35 : 0);
+            }
+            threeScores.push({ cIdx, score });
+          }
+          threeScores.sort((a, b) => b.score - a.score);
+          for (let k = 0; k < Math.min(extraSlots, threeScores.length); k++) {
+            colCounts[threeScores[k].cIdx] = 3;
+          }
+        }
+
         let curNum = 1;
         for (let cIdx = 0; cIdx < columns.length && curNum <= 50; cIdx++) {
-          const remainCols = columns.length - cIdx;
-          const remainQs = 50 - curNum + 1;
-          const countInCol = Math.ceil(remainQs / remainCols);
-          for (let k = 0; k < countInCol && curNum <= 50; k++) {
+          for (let k = 0; k < colCounts[cIdx] && curNum <= 50; k++) {
             colBuckets[cIdx].push({ num: curNum++, colIdx: cIdx, yPx: null });
           }
         }
@@ -2402,34 +2674,12 @@
         const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
         if (items.length === 0) continue;
 
-        const bands = findHorizontalWhitespaceBands(colInfo.page.canvas, colInfo.sx, colInfo.ex - colInfo.sx, colInfo.topY, colInfo.bottomY);
-        const colH = colInfo.bottomY - colInfo.topY;
-
-        // yPx가 없는 항목은 가장 큰 여백 띠 기준으로 분할점 추정
-        const needsAutoSplit = items.some(it => it.yPx === null);
-        if (needsAutoSplit) {
-          const splitYs = [colInfo.topY];
-          if (items.length > 1) {
-            // 이상적 등분점 근처에서 가장 두꺼운 여백 띠 선택
-            for (let k = 1; k < items.length; k++) {
-              const idealY = colInfo.topY + Math.floor((colH * k) / items.length);
-              const nearby = bands.filter(b => Math.abs(b.mid - idealY) < colH * 0.25);
-              if (nearby.length > 0) {
-                nearby.sort((a, b) => b.height - a.height);
-                splitYs.push(nearby[0].mid);
-              } else {
-                splitYs.push(idealY);
-              }
-            }
-          }
-          items.forEach((it, k) => {
-            if (it.yPx === null) it.yPx = splitYs[k] || colInfo.topY;
-          });
-          items.sort((a, b) => a.yPx - b.yPx);
+        if (items.some(it => it.yPx === null)) {
+          fillMissingYPxInColumn(items, colBands[cIdx], colInfo.topY, colInfo.bottomY);
         }
 
         for (let i = 0; i < items.length; i++) {
-          const startY = i === 0 ? Math.min(items[i].yPx, colInfo.topY + 30) : items[i].yPx;
+          const startY = i === 0 ? Math.max(colInfo.topY, Math.min(items[i].yPx, colInfo.topY + 40)) : Math.max(colInfo.topY, items[i].yPx);
           const endY = i < items.length - 1 ? Math.max(startY + 40, items[i + 1].yPx - 4) : colInfo.bottomY;
           const cropUrl = trimCanvasWhitespace(colInfo.page.canvas, colInfo.sx, startY, colInfo.ex - colInfo.sx, endY - startY);
 
@@ -2498,7 +2748,7 @@
           parsed = parseHanneunggeomTextPdf(pagesData, fallbackTitle);
         }
 
-        if (!parsed || parsed.questions.length < 30) {
+        if (!parsed || parsed.questions.length < 45) {
           parserMode = "image";
           parsed = await parseHanneunggeomImagePdf(pagesData, fallbackTitle);
         }
@@ -2508,7 +2758,7 @@
         const is81st = /81회|제81회/.test(file.name) || pagesData[0]?.tokens.some(t => /81회/.test(t.str));
         const modeTag = parserMode === "text"
           ? "텍스트 좌표 파싱"
-          : (parsed.usedFallback ? "순수 픽셀 여백 분석" : "이미지 전용 OCR+여백 분석");
+          : (parsed.usedFallback ? "여백 띠 정밀 분석" : "이미지 OCR+여백 정밀 분석");
 
         // 제81회 PDF 업로드 시 공식 정답·배점 자동 적용
         if (is81st) {
@@ -2578,7 +2828,7 @@
       const sumPts = state.questions.reduce((acc, q) => acc + (q.points || 2), 0);
       els.modalAnswerSummary.textContent = `총 ${state.questions.length}문항 · 배점 합계 ${sumPts}점`;
 
-      state.questions.forEach((q, idx) => {
+      state.questions.forEach((q) => {
         const row = document.createElement("div");
         row.className = "flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70";
         row.innerHTML = `<span class="text-xs font-bold text-slate-700 w-9 shrink-0">${q.num}번</span>`;
