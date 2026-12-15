@@ -1977,7 +1977,7 @@
         for (const c of cols) {
           const colW = c.vxMax - c.vxMin;
           const colTokens = page.tokens
-            .filter(t => t.vx >= c.vxMin - 8 && t.vx < c.vxMax && t.vy <= bottomLimitVy)
+            .filter(t => t.vx >= c.vxMin && t.vx < c.vxMax && t.vy <= bottomLimitVy)
             .sort((a, b) => a.vy - b.vy || a.vx - b.vx);
           if (!colTokens.length) continue;
 
@@ -2018,21 +2018,23 @@
             const yPx = line.topPx;
             const indent = Math.max(0, line.firstVx - dominantLeftVx);
 
-            // 공통 지문 헤더 탐지: [6~7], [1~5], [12~13] 등
-            const rangeMatch = text.match(/^\[\s*(\d{1,2})\s*[~∼\-–]\s*(\d{1,2})\s*\](.*)$/);
-            if (rangeMatch && indent <= 64) {
+            // 공통 지문 헤더 탐지: [6~7], [7 ～ 8], [1~5], ［12~13］ 등 (전각 물결·전각 괄호·대시 전체 지원)
+            const rangeMatch = text.match(/^[\s※•]*[\[\［]\s*(\d{1,2})\s*[~∼～〜˜\-–—－−]\s*(\d{1,2})\s*[\]\］](.*)$/);
+            if (rangeMatch && indent <= 72) {
               const sNum = parseInt(rangeMatch[1], 10);
               const eNum = parseInt(rangeMatch[2], 10);
               if (sNum >= 1 && eNum <= 20 && eNum > sNum) {
-                sharedPassageHeaders.push({
-                  startNum: sNum,
-                  endNum: eNum,
-                  label: `[${sNum}~${eNum}] 공통 지문`,
-                  colIdx: c.colIdx,
-                  yPx,
-                  page,
-                  col: c.col
-                });
+                if (!sharedPassageHeaders.some(h => h.startNum === sNum && h.endNum === eNum)) {
+                  sharedPassageHeaders.push({
+                    startNum: sNum,
+                    endNum: eNum,
+                    label: `[${sNum}~${eNum}] 공통 지문`,
+                    colIdx: c.colIdx,
+                    yPx,
+                    page,
+                    col: c.col
+                  });
+                }
               }
               continue;
             }
