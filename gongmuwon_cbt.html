@@ -1824,14 +1824,14 @@
 
       for (let y = 0; y < sh; y++) {
         let darkCount = 0;
-        for (let x = 0; x < sw; x += 3) {
+        for (let x = 0; x < sw; x += 2) {
           const idx = (y * sw + x) * 4;
-          if (data[idx] < 228 || data[idx + 1] < 228 || data[idx + 2] < 228) {
+          if (data[idx] < 232 || data[idx + 1] < 232 || data[idx + 2] < 232) {
             darkCount++;
-            if (darkCount > 2) break;
+            if (darkCount > 1) break;
           }
         }
-        if (darkCount <= 2) isBlankRow[y] = 1;
+        if (darkCount <= 1) isBlankRow[y] = 1;
       }
 
       const bands = [];
@@ -1945,14 +1945,13 @@
       for (let i = 1; i < n; i++) if (dp[i] > dp[best]) best = i;
       const chain = [];
       for (let c = best; c !== -1; c = prev[c]) chain.push(sorted[c]);
-      chain.reverse();
-      return chain;
+      return chain.reverse();
     }
 
-    // 9급 공식 PDF 헤더 라인 판별 (상단 10% 영역의 시험명/과목명/책형/쪽 번호만 정확히 제외)
-    function isRunningHeaderLine(text, yPdf, pageHeight) {
-      if (yPdf > pageHeight * 0.945) return true;
-      if (yPdf > pageHeight * 0.875) {
+    // 9급 공식 PDF 헤더 라인 판별 (페이지 최상단 시험명/과목명/책형/쪽 번호만 정확히 제외)
+    function isRunningHeaderLine(text, vy, canvasHeight) {
+      if (vy < canvasHeight * 0.032) return true;
+      if (vy < canvasHeight * 0.088) {
         if (/공개경쟁임용|필기시험|책형|\d+\s*쪽/.test(text)) return true;
         if (/^(국\s*어|영\s*어|한국사|전자공학개론|통신이론|컴퓨터일반|정보보호론)$/.test(text.replace(/\s+/g, ""))) return true;
       }
@@ -1965,58 +1964,63 @@
 
       for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
         const page = pagesData[pIdx];
-        const midX = page.width * 0.498;
-        const scale = page.scale || 2.0;
-        const bottomLimitY = page.height * 0.025;
+        const canvasW = page.canvas.width;
+        const canvasH = page.canvas.height;
+        const midVx = canvasW * 0.498;
+        const bottomLimitVy = canvasH * 0.975;
 
         const cols = [
-          { col: "left", colIdx: pIdx * 2, xMin: 0, xMax: midX },
-          { col: "right", colIdx: pIdx * 2 + 1, xMin: midX, xMax: page.width }
+          { col: "left", colIdx: pIdx * 2, vxMin: 0, vxMax: midVx },
+          { col: "right", colIdx: pIdx * 2 + 1, vxMin: midVx, vxMax: canvasW }
         ];
 
         for (const c of cols) {
-          const colW = c.xMax - c.xMin;
+          const colW = c.vxMax - c.vxMin;
           const colTokens = page.tokens
-            .filter(t => t.x >= c.xMin - 4 && t.x < c.xMax && t.y >= bottomLimitY)
-            .sort((a, b) => b.y - a.y || a.x - b.x);
+            .filter(t => t.vx >= c.vxMin - 8 && t.vx < c.vxMax && t.vy <= bottomLimitVy)
+            .sort((a, b) => a.vy - b.vy || a.vx - b.vx);
           if (!colTokens.length) continue;
 
-          // Y좌표 줄 묶기
+          // 캔버스 픽셀 Y(vy) 기준 줄 묶기 (CropBox/MediaBox 오프셋 완전 제거)
           const lines = [];
           for (const t of colTokens) {
             const last = lines[lines.length - 1];
-            if (last && Math.abs(last.y - t.y) <= 6) last.tokens.push(t);
-            else lines.push({ y: t.y, tokens: [t] });
+            if (last && Math.abs(last.vy - t.vy) <= 12) last.tokens.push(t);
+            else lines.push({ vy: t.vy, tokens: [t] });
           }
 
-          // 헤더 줄 제외 후, 실제 본문 줄들의 왼쪽 기준 X(하위 15% 분위수) 산출 — 회로도/여백 노이즈에 흔들리지 않음
           const bodyLines = [];
           for (const line of lines) {
-            line.tokens.sort((a, b) => a.x - b.x);
+            line.tokens.sort((a, b) => a.vx - b.vx);
             const text = line.tokens.map(t => t.str).join(" ").trim();
-            if (isRunningHeaderLine(text, line.y, page.height)) continue;
-            bodyLines.push({ y: line.y, firstX: line.tokens[0].x, text, tokens: line.tokens });
+            const maxFontHPx = Math.max(...line.tokens.map(t => t.fontHPx || 22));
+            if (isRunningHeaderLine(text, line.vy, canvasH)) continue;
+            bodyLines.push({
+              vy: line.vy,
+              topPx: Math.max(0, Math.round(line.vy - maxFontHPx - 10)),
+              firstVx: line.tokens[0].vx,
+              text,
+              tokens: line.tokens
+            });
           }
           if (!bodyLines.length) continue;
 
-          const xs = bodyLines.map(l => l.firstX).sort((a, b) => a - b);
-          const dominantLeftX = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.12))];
+          const xs = bodyLines.map(l => l.firstVx).sort((a, b) => a - b);
+          const dominantLeftVx = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.12))];
 
-          // 먼저 이 단에서 문항 번호 후보들의 최소 X를 찾아 기준선 보정
           const colRawCands = [];
 
           for (const line of bodyLines) {
             const text = line.text;
-            const relX = line.firstX - c.xMin;
-            // 단의 왼쪽 26% 바깥에 있는 텍스트는 문제 번호가 아님
-            if (relX > colW * 0.26) continue;
+            const relVx = line.firstVx - c.vxMin;
+            if (relVx > colW * 0.26) continue;
 
-            const yPx = Math.max(0, Math.floor((page.height - (line.y + 18)) * scale));
-            const indent = Math.max(0, line.firstX - dominantLeftX);
+            const yPx = line.topPx;
+            const indent = Math.max(0, line.firstVx - dominantLeftVx);
 
-            // 공통 지문 헤더 탐지: [6~7], [1~5], [12~13] 등 (토큰 분리 "[ 6 ~ 7 ]" 포함)
+            // 공통 지문 헤더 탐지: [6~7], [1~5], [12~13] 등
             const rangeMatch = text.match(/^\[\s*(\d{1,2})\s*[~∼\-–]\s*(\d{1,2})\s*\](.*)$/);
-            if (rangeMatch && indent <= 32) {
+            if (rangeMatch && indent <= 64) {
               const sNum = parseInt(rangeMatch[1], 10);
               const eNum = parseInt(rangeMatch[2], 10);
               if (sNum >= 1 && eNum <= 20 && eNum > sNum) {
@@ -2033,7 +2037,7 @@
               continue;
             }
 
-            // 문항 번호 탐지: "1.", "1 .", "1.공통", "12 ." 모두 허용 (소수점 "1.5"는 제외)
+            // 문항 번호 탐지: "1.", "1 .", "1.공통", "12 ." 모두 허용 (소수점 제외)
             const qMatch = text.match(/^(\d{1,2})\s*\.(?!\d)(.*)$/);
             if (qMatch) {
               const qNum = parseInt(qMatch[1], 10);
@@ -2043,7 +2047,7 @@
                   colIdx: c.colIdx,
                   page,
                   col: c.col,
-                  firstX: line.firstX,
+                  firstVx: line.firstVx,
                   yPx,
                   textSnippet: text
                 });
@@ -2052,13 +2056,12 @@
           }
 
           if (colRawCands.length) {
-            // 이 단의 문항 번호 후보 중 가장 왼쪽 X를 기준으로 공문서 내부 들여쓰기 항목(1. 2. 3.) 감점
-            const minNumX = Math.min(...colRawCands.map(item => item.firstX));
+            const minNumVx = Math.min(...colRawCands.map(item => item.firstVx));
             for (const item of colRawCands) {
-              const numIndent = item.firstX - minNumX;
-              // 14pt 이상 안쪽으로 들여쓰기된 번호(예: 국어 1번 <공문서> 안의 1. 2. 3.)는 제외
-              if (numIndent > 14) continue;
-              const score = 110 - numIndent * 4;
+              const numIndent = item.firstVx - minNumVx;
+              // 28px(14pt) 이상 안쪽으로 들여쓰기된 공문서 내부 항목(1. 2. 3.) 제외
+              if (numIndent > 28) continue;
+              const score = 110 - numIndent * 2;
               candidates.push({
                 num: item.num,
                 colIdx: item.colIdx,
@@ -2175,7 +2178,7 @@
     async function parseGongmuwon20Pdf(pagesData, fallbackTitle) {
       const totalCols = pagesData.length * 2;
 
-      // 모든 단의 가로 여백 띠 사전 계산
+      // 모든 단의 상단 머리글 아래 실제 본문 시작선(colTop)과 가로 여백 띠 사전 계산
       const colMetaList = [];
       const colBands = [];
       for (let cIdx = 0; cIdx < totalCols; cIdx++) {
@@ -2184,22 +2187,43 @@
         const w = page.canvas.width;
         const h = page.canvas.height;
         const midPx = Math.floor(w * 0.5);
-        const sx = isLeft ? Math.floor(w * 0.022) : midPx + 2;
-        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.978);
-        const colTop = Math.floor(h * (page.pageNum === 1 ? 0.105 : 0.062));
-        const colBottom = Math.floor(h * 0.968);
+        const sx = isLeft ? Math.floor(w * 0.02) : midPx + 2;
+        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.98);
+
+        // 페이지 최상단 머리글 텍스트 아래를 기준으로 colTop 동적 산출 (1쪽 오른쪽 단 Q3·Q4 잘림 방지)
+        const headerTokens = page.tokens.filter(t => t.vy < h * 0.082 && /공개경쟁임용|필기시험|책형|\d+\s*쪽/.test(t.str));
+        const maxHeaderVy = headerTokens.length ? Math.max(...headerTokens.map(t => t.vy)) : 0;
+        const colTop = maxHeaderVy > 0
+          ? Math.min(Math.floor(h * 0.072), Math.round(maxHeaderVy + 8))
+          : Math.floor(h * 0.048);
+        const colBottom = Math.floor(h * 0.972);
+
         colMetaList.push({ page, isLeft, sx, ex, colTop, colBottom });
         colBands.push(findHorizontalWhitespaceBands20(page.canvas, sx, ex - sx, colTop, colBottom));
       }
 
-      // 1단계: 텍스트 좌표 후보 추출 + 여백 경계 정밀 스냅
+      // 1단계: 텍스트 좌표 후보 추출 + 위쪽 여백 띠 중앙으로 정밀 스냅 (첫 줄 반줄 잘림 방지)
       const { candidates: textCands, sharedPassageHeaders } = extractGongmuwonTextCandidates(pagesData);
       for (const cand of textCands) {
         const cm = colMetaList[cand.colIdx];
         const bands = colBands[cand.colIdx];
-        const aboveBand = bands.find(b => b.yEnd >= cand.yPx - 28 && b.yStart <= cand.yPx + 12);
+        const aboveBand = bands.find(b => b.yEnd >= cand.yPx - 24 && b.yStart <= cand.yPx + 14);
         if (aboveBand) {
-          cand.yPx = Math.max(cm.colTop, Math.min(cand.yPx, aboveBand.yEnd - 3));
+          cand.yPx = Math.max(cm.colTop, Math.min(cand.yPx, aboveBand.mid));
+        } else {
+          cand.yPx = Math.max(cm.colTop, cand.yPx);
+        }
+      }
+
+      // 공통 지문 헤더([6~7] 등)도 동일하게 위쪽 여백 띠 중앙으로 스냅
+      for (const sh of sharedPassageHeaders) {
+        const cm = colMetaList[sh.colIdx];
+        const bands = colBands[sh.colIdx];
+        const aboveBand = bands.find(b => b.yEnd >= sh.yPx - 24 && b.yStart <= sh.yPx + 14);
+        if (aboveBand) {
+          sh.yPx = Math.max(cm.colTop, Math.min(sh.yPx, aboveBand.mid));
+        } else {
+          sh.yPx = Math.max(cm.colTop, sh.yPx);
         }
       }
 
@@ -2257,7 +2281,7 @@
         });
       }
 
-      // 단 내부 누락 yPx 여백 분할 보간
+      // 누락된 문항의 Y좌표를 여백 띠 기준으로 보간
       for (let cIdx = 0; cIdx < totalCols; cIdx++) {
         const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
         if (!items.length) continue;
@@ -2266,23 +2290,32 @@
         }
       }
 
-      // 확정된 20문항 앵커 맵으로 공통 지문([A~B]) 크롭
+      // 확정된 20문항 앵커 맵으로 공통 지문([A~B]) 크롭 및 첫 문항 통합 정보 매핑
       const finalAnchorByNum = new Map();
       colBuckets.forEach(list => list.forEach(it => finalAnchorByNum.set(it.num, it)));
 
       const sharedPassageMap = new Map();
+      const integratedHeaderByStartNum = new Map();
+
       for (const sh of sharedPassageHeaders) {
         const firstQ = finalAnchorByNum.get(sh.startNum);
         if (!firstQ) continue;
         const cm = colMetaList[sh.colIdx];
+        const sameColAsFirst = firstQ.colIdx === sh.colIdx && firstQ.yPx > sh.yPx + 14;
+
         let endY = cm.colBottom;
-        if (firstQ.colIdx === sh.colIdx && firstQ.yPx > sh.yPx + 18) {
-          endY = firstQ.yPx - 4;
+        if (sameColAsFirst) {
+          endY = firstQ.yPx - 2;
+          // 첫 문항(예: 영어 6번)이 같은 단에 있으면 공통 지문을 첫 문항 이미지에 통합 크롭
+          integratedHeaderByStartNum.set(sh.startNum, sh);
         }
+
         if (endY - sh.yPx >= 24) {
-          const url = trimCanvasWhitespace(cm.page.canvas, cm.sx, sh.yPx, cm.ex - cm.sx, endY - sh.yPx);
+          const url = trimCanvasWhitespace(cm.page.canvas, cm.sx, sh.yPx, cm.ex - cm.sx, endY - sh.yPx, 14);
           if (url) {
             for (let n = sh.startNum; n <= sh.endNum; n++) {
+              // 첫 문항에 이미 통합된 경우 중복 표시하지 않고, 7번 등 후속 문항에만 상단 참조 지문으로 연결
+              if (sameColAsFirst && n === sh.startNum) continue;
               sharedPassageMap.set(n, { url, label: sh.label });
             }
           }
@@ -2299,13 +2332,19 @@
 
         for (let i = 0; i < items.length; i++) {
           const cur = items[i];
-          const startY = Math.max(cm.colTop, cur.yPx);
-          let endY = i < items.length - 1 ? items[i + 1].yPx - 4 : cm.colBottom;
+          const integratedSh = integratedHeaderByStartNum.get(cur.num);
+          let startY = Math.max(cm.colTop, cur.yPx);
+          if (integratedSh && integratedSh.colIdx === cIdx) {
+            startY = Math.max(cm.colTop, Math.min(startY, integratedSh.yPx));
+          }
 
-          const nextHeader = colHeaders.find(sh => sh.yPx > startY + 25 && sh.yPx < endY);
-          if (nextHeader) endY = nextHeader.yPx - 4;
+          let endY = i < items.length - 1 ? items[i + 1].yPx - 2 : cm.colBottom;
 
-          const cropUrl = trimCanvasWhitespace(cm.page.canvas, cm.sx, startY, cm.ex - cm.sx, Math.max(30, endY - startY));
+          // 다음 문항이 공통 지문을 통합하는 경우, 현재 문항은 그 공통 지문 헤더 직전에서 종료
+          const nextHeader = colHeaders.find(sh => sh.startNum > cur.num && sh.yPx > startY + 25 && sh.yPx < endY);
+          if (nextHeader) endY = nextHeader.yPx - 2;
+
+          const cropUrl = trimCanvasWhitespace(cm.page.canvas, cm.sx, startY, cm.ex - cm.sx, Math.max(30, endY - startY), 14);
           const shared = sharedPassageMap.get(cur.num);
 
           questions.push({
@@ -2367,7 +2406,19 @@
 
             const tokens = content.items
               .filter(it => it.str && it.str.trim().length > 0)
-              .map(it => ({ str: it.str.trim(), x: it.transform[4], y: it.transform[5], w: it.width || 0 }));
+              .map(it => {
+                const [vx, vy] = rvp.convertToViewportPoint(it.transform[4], it.transform[5]);
+                const fontH = Math.max(8, Math.hypot(it.transform[2], it.transform[3]) || it.height || 10);
+                return {
+                  str: it.str.trim(),
+                  x: it.transform[4],
+                  y: it.transform[5],
+                  w: it.width || 0,
+                  vx,
+                  vy,
+                  fontHPx: fontH * SCALE
+                };
+              });
 
             pagesData.push({ pageNum: p, width: vp.width, height: vp.height, scale: SCALE, canvas, tokens });
           }
