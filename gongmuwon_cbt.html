@@ -2144,7 +2144,7 @@
     function isRunningHeaderLine(text, vy, canvasH) {
       const t = String(text || "").replace(/\s+/g, "");
       if (vy < canvasH * 0.052) return true;
-      if (vy > canvasH * 0.965) return true;
+      if (vy > canvasH * 0.992) return true;
       if (vy < canvasH * 0.13) {
         if (/공개경쟁|필기시험|지방공무원|국가공무원|책형|\d+쪽$/.test(t)) return true;
         if (KNOWN_SUBJECTS.includes(t)) return true;
@@ -2171,7 +2171,7 @@
         for (const c of cols) {
           const colW = c.vxMax - c.vxMin;
           const colTokens = page.tokens
-            .filter(t => t.vx >= c.vxMin && t.vx < c.vxMax && t.vy >= canvasH * 0.04 && t.vy <= canvasH * 0.97)
+            .filter(t => t.vx >= c.vxMin && t.vx < c.vxMax && t.vy >= canvasH * 0.04 && t.vy <= canvasH * 0.994)
             .sort((a, b) => a.vy - b.vy || a.vx - b.vx);
 
           const lines = [];
@@ -2208,19 +2208,33 @@
             const yPx = line.topPx;
 
             // 공통 지문("다음 글을 읽고 물음에 답하시오.") vs 공통 문제(1줄 지시문) 정확 구분
-            const rangeMatch = text.match(/^[\s※•]*[\[\［]\s*(\d{1,2})\s*[~∼～〜˜\-–—－−]\s*(\d{1,2})\s*[\]\］](.*)$/);
+            // 23~26년 형식: [1~5] ... / 22년 이전 형식: ※ ... [문 1.~문 3.] (줄바꿈 포함)
+            let rangeMatch = text.match(/^[\s※•]*[\[\［]\s*(?:문\s*)?(\d{1,2})\.?\s*[~∼～〜˜\-–—－−]\s*(?:문\s*)?(\d{1,2})\.?\s*[\]\］](.*)$/);
+            let fullInstruction = text.replace(/\s+/g, " ").trim();
+
+            if (!rangeMatch && /^[\s※•]/.test(text) && indent <= 72) {
+              let combined = fullInstruction;
+              if (lIdx + 1 < bodyLines.length && bodyLines[lIdx + 1].topPx - yPx <= 44 && !/^(?:문\s*)?(\d{1,2})\s*\.(?!\d)/.test(bodyLines[lIdx + 1].text)) {
+                combined = `${combined} ${bodyLines[lIdx + 1].text.replace(/\s+/g, " ").trim()}`;
+              }
+              const tailMatch = combined.match(/[\[\［]\s*(?:문\s*)?(\d{1,2})\.?\s*[~∼～〜˜\-–—－−]?\s*(?:문\s*)?(\d{1,2})\.?\s*[\]\］]\s*$/);
+              if (tailMatch) {
+                rangeMatch = tailMatch;
+                fullInstruction = combined;
+              }
+            }
+
             if (rangeMatch && indent <= 72) {
               const sNum = parseInt(rangeMatch[1], 10);
               const eNum = parseInt(rangeMatch[2], 10);
               if (sNum >= 1 && eNum <= 20 && eNum > sNum) {
                 if (!sharedPassageHeaders.some(h => h.startNum === sNum && h.endNum === eNum)) {
-                  let fullInstruction = text.replace(/\s+/g, " ").trim();
-                  if (!/[.?。]$/.test(fullInstruction) && lIdx + 1 < bodyLines.length) {
+                  if (!/[.?。\]］]$/.test(fullInstruction) && lIdx + 1 < bodyLines.length) {
                     const nextLine = bodyLines[lIdx + 1];
                     if (
                       nextLine.topPx - yPx <= 42 &&
-                      !/^(\d{1,2})\s*\.(?!\d)/.test(nextLine.text) &&
-                      !/^[\[\［]/.test(nextLine.text)
+                      !/^(?:문\s*)?(\d{1,2})\s*\.(?!\d)/.test(nextLine.text) &&
+                      !/^[\[\［※]/.test(nextLine.text)
                     ) {
                       fullInstruction = `${fullInstruction} ${nextLine.text.replace(/\s+/g, " ").trim()}`;
                     }
@@ -2242,8 +2256,8 @@
               continue;
             }
 
-            // 문항 번호 감지: HWP 토큰 분리("1 .") 및 공백 없음("1.공통") 모두 허용
-            const m = text.match(/^(\d{1,2})\s*\.(?!\d)\s*(.*)$/);
+            // 문항 번호 감지: 23~26년("1.", "1 .") 및 22년 이전("문 1.", "문5.") 모두 지원
+            const m = text.match(/^(?:문\s*)?(\d{1,2})\s*\.(?!\d)\s*(.*)$/);
             if (!m) continue;
             const qNum = parseInt(m[1], 10);
             if (qNum < 1 || qNum > 20) continue;
@@ -2256,7 +2270,8 @@
             if (isDocItem && indent > 14) continue;
 
             const hasCue = /것은\??|옳은|옳지|적절|설명|다음|윗글|주어진|회로|간략화|출력|전압|전류|확률|변조|시스템|부호|신호|대역폭|위상|주파수|엔트로피/.test(rest);
-            const score = 75 + (hasCue ? 30 : 0) - indent * 1.4 - (isDocItem ? 45 : 0);
+            const hasMunPrefix = /^문\s*\d/.test(text);
+            const score = 75 + (hasMunPrefix ? 25 : 0) + (hasCue ? 30 : 0) - indent * 1.4 - (isDocItem ? 45 : 0);
 
             colRawCands.push({
               num: qNum,
@@ -2328,7 +2343,7 @@
           const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
           const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
           const colTop = colContentTopMap.get(cIdx) || Math.floor(h * 0.065);
-          const colBottom = Math.floor(h * 0.96);
+          const colBottom = Math.floor(h * 0.992);
 
           const stripW = Math.max(40, Math.floor((ex - sx) * 0.11));
           const stripH = colBottom - colTop;
@@ -2400,7 +2415,7 @@
         const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
         const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
         const colTop = colContentTopMap.get(cIdx) || Math.floor(h * 0.065);
-        const colBottom = Math.floor(h * 0.96);
+        const colBottom = Math.floor(h * 0.992);
         colBands.push(findHorizontalWhitespaceBands20(page.canvas, sx, ex - sx, colTop, colBottom));
       }
 
@@ -2445,7 +2460,7 @@
         const page = pagesData[Math.floor(cIdx / 2)];
         const h = page.canvas.height;
         const colTop = colContentTopMap.get(cIdx) || Math.floor(h * 0.065);
-        const colBottom = Math.floor(h * 0.96);
+        const colBottom = Math.floor(h * 0.992);
 
         if (items.some(it => it.yPx === null)) {
           fillMissingYPxInCol20(items, colBands[cIdx], colTop, colBottom);
@@ -2489,7 +2504,7 @@
         const midPx = Math.floor(w * 0.5);
         const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
         const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
-        const colBottom = Math.floor(ch * 0.96);
+        const colBottom = Math.floor(ch * 0.992);
 
         let passageUrl = null;
         if (startAnchor.colIdx === h.colIdx && startAnchor.yPx > h.yPx + 30) {
@@ -2523,7 +2538,7 @@
         const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
         const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
         const colTop = colContentTopMap.get(cIdx) || Math.floor(h * 0.065);
-        const colBottom = Math.floor(h * 0.96);
+        const colBottom = Math.floor(h * 0.992);
 
         // 같은 단 안에 있는 공통 지문/지시문 헤더 Y좌표 (앞 문항 하단 경계 차단용)
         const headersInCol = sharedPassageHeaders
@@ -2532,7 +2547,10 @@
 
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
-          let startY = i === 0 ? Math.max(colTop, Math.min(it.yPx, colTop + 45)) : Math.max(colTop, it.yPx - 4);
+          const hasInstrAboveFirst = i === 0 && headersInCol.some(hd => hd.kind === "instruction" && hd.yPx < it.yPx - 10);
+          let startY = (i === 0 && !hasInstrAboveFirst)
+            ? Math.max(colTop, Math.min(it.yPx, colTop + 45))
+            : Math.max(colTop, it.yPx - 4);
 
           // 공통 지문 첫 문항은 [6~7] 헤더부터 하나로 통합 크롭
           const integrated = integratedStartMap.get(it.num);
