@@ -739,20 +739,25 @@
     }
 
     // =========================================================================
-    // 상태 및 설정 (9급 공무원 전용 저장소 / AI·토큰은 한능검과 공유)
+    // 기본 상수, 상태 관리 및 설정 (AI 키·GitHub 토큰은 한능검과 공유, DB·Gist 파일은 분리)
     // =========================================================================
     const CIRCLED_NUMS = ["①", "②", "③", "④"];
-    const IDB_NAME = "GongmuwonCBT_DB";
-    const IDB_VERSION = 1;
-    const IDB_STORE = "appState";
-    const GIST_FILENAME = "gongmuwon_cbt_sync.json";
-    const SYNC_STORAGE_KEY = "gmw_github_gist_sync_config_v1";
-    const LEGACY_HNG_SYNC_KEY = "hng_github_gist_sync_config_v1";
-    const AI_CONFIG_STORAGE_KEY = "hng_ai_provider_config_v1"; // 한능검과 공유
-    const SORT_STORAGE_KEY = "gmw_exam_sort_mode_v1";
-    const SOLVE_MODE_STORAGE_KEY = "gmw_solve_mode_v1";
+    const KNOWN_SUBJECTS = [
+      "국어", "영어", "한국사", "전자공학개론", "통신이론", "컴퓨터일반", "정보보호론",
+      "행정법총론", "행정학개론", "전기이론", "전기기기", "기계일반", "기계설계",
+      "건축계획", "건축구조", "응용역학개론", "토목설계", "화학", "화학공학일반",
+      "공업화학", "환경공학개론", "간호관리", "지역사회간호", "공중보건", "보건행정",
+      "교육학개론", "사회복지학개론", "식용작물", "재배학개론", "임업경영", "조림",
+      "안전관리론", "재난관리론", "자료조직개론", "정보봉사개론", "지방세법",
+      "지적전산학개론", "지적측량", "회계학"
+    ];
 
-    let library = { activeExamId: null, updatedAt: 0, exams: {} };
+    let library = {
+      activeExamId: null,
+      updatedAt: 0,
+      exams: {}
+    };
+
     let state = {
       examId: null,
       examTitle: "9급 공무원 기출 CBT",
@@ -761,55 +766,114 @@
       questions: [],
       userAnswers: [],
       currentIndex: 0,
-      wrongFilterOnly: false,
+      activeFilter: "all",
       showOMR: false,
       reviewFilter: "all"
     };
 
-    let examSortMode = localStorage.getItem(SORT_STORAGE_KEY) || "recent";
-    let solveMode = localStorage.getItem(SOLVE_MODE_STORAGE_KEY) === "exam" ? "exam" : "practice";
-    let syncConfig = { token: "", gistId: "", autoSync: true, lastSyncedAt: null };
-    let aiConfig = { provider: "gemini", apiKey: "", model: "gemini-2.5-flash", baseUrl: "", sendImages: true, style: "detailed" };
+    const SORT_STORAGE_KEY = "gmw_exam_sort_mode_v1";
+    let examSortMode = "recent";
+    try {
+      const savedSort = localStorage.getItem(SORT_STORAGE_KEY);
+      if (savedSort) examSortMode = savedSort;
+    } catch (_) {}
 
+    const SOLVE_MODE_STORAGE_KEY = "gmw_solve_mode_v1";
+    let solveMode = "practice";
+    try {
+      const savedMode = localStorage.getItem(SOLVE_MODE_STORAGE_KEY);
+      if (savedMode === "exam" || savedMode === "practice") solveMode = savedMode;
+    } catch (_) {}
+
+    function isExamMode() {
+      return solveMode === "exam";
+    }
+
+    const SYNC_STORAGE_KEY = "gmw_github_gist_sync_config_v1";
+    const SHARED_SYNC_FALLBACK_KEY = "hng_github_gist_sync_config_v1";
+    const GIST_FILENAME = "gongmuwon_cbt_sync.json";
+    let syncConfig = { token: "", gistId: "", autoSync: true, lastSyncedAt: null };
+
+    const AI_CONFIG_STORAGE_KEY = "hng_ai_provider_config_v1";
     const AI_PROVIDER_PRESETS = {
-      gemini: { defaultModel: "gemini-2.5-flash", models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"], defaultBaseUrl: "" },
-      openai: { defaultModel: "gpt-4o-mini", models: ["gpt-4o-mini", "gpt-4o", "o3-mini"], defaultBaseUrl: "https://api.openai.com/v1/chat/completions" },
-      claude: { defaultModel: "claude-3-5-sonnet-latest", models: ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"], defaultBaseUrl: "https://api.anthropic.com/v1/messages" }
+      gemini: {
+        label: "Google Gemini",
+        defaultModel: "gemini-2.5-flash",
+        models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+        defaultBaseUrl: ""
+      },
+      openai: {
+        label: "OpenAI / 호환 API",
+        defaultModel: "gpt-4o-mini",
+        models: ["gpt-4o-mini", "gpt-4o", "o3-mini"],
+        defaultBaseUrl: "https://api.openai.com/v1/chat/completions"
+      },
+      claude: {
+        label: "Anthropic Claude",
+        defaultModel: "claude-3-5-sonnet-latest",
+        models: ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
+        defaultBaseUrl: "https://api.anthropic.com/v1/messages"
+      }
     };
 
-    let lastParsedAnswerRows = [];
+    let aiConfig = {
+      provider: "gemini",
+      apiKey: "",
+      model: "gemini-2.5-flash",
+      baseUrl: ""
+    };
+
     let activeSingleAiAbort = null;
     let activeSingleAiIdx = null;
     let activeOverallAiAbort = null;
-
-    function isExamMode() { return solveMode === "exam"; }
+    let lastParsedAnswerRows = [];
 
     function loadConfigs() {
       try {
-        const s = localStorage.getItem(SYNC_STORAGE_KEY) || localStorage.getItem(LEGACY_HNG_SYNC_KEY);
-        if (s) syncConfig = { ...syncConfig, ...JSON.parse(s) };
+        const s = localStorage.getItem(SYNC_STORAGE_KEY);
+        if (s) {
+          syncConfig = { ...syncConfig, ...JSON.parse(s) };
+        } else {
+          // 한능검 앱에 이미 설정된 GitHub 토큰/Gist ID가 있으면 자동 공유
+          const shared = localStorage.getItem(SHARED_SYNC_FALLBACK_KEY);
+          if (shared) {
+            const parsed = JSON.parse(shared);
+            syncConfig.token = parsed.token || "";
+            syncConfig.gistId = parsed.gistId || "";
+            syncConfig.autoSync = parsed.autoSync !== false;
+          }
+        }
       } catch (_) {}
       try {
         const a = localStorage.getItem(AI_CONFIG_STORAGE_KEY);
         if (a) aiConfig = { ...aiConfig, ...JSON.parse(a) };
       } catch (_) {}
     }
+
     function saveSyncConfig() {
       try { localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify(syncConfig)); } catch (_) {}
     }
+
     function saveAiConfig() {
       try { localStorage.setItem(AI_CONFIG_STORAGE_KEY, JSON.stringify(aiConfig)); } catch (_) {}
       updateHeaderStatusIndicators();
     }
+
     function isAiConfigured() {
-      const m = Boolean((aiConfig.model || "").trim());
-      const k = Boolean((aiConfig.apiKey || "").trim());
+      const modelOk = Boolean((aiConfig.model || "").trim());
+      const keyOk = Boolean((aiConfig.apiKey || "").trim());
       const isLocal = aiConfig.provider === "openai" && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test((aiConfig.baseUrl || "").trim());
-      return m && (k || isLocal);
+      return modelOk && (keyOk || isLocal);
     }
 
-    // IndexedDB
-    function openDB() {
+    // =========================================================================
+    // IndexedDB 영구 저장소 (GongmuwonCBT_DB)
+    // =========================================================================
+    const IDB_NAME = "GongmuwonCBT_DB";
+    const IDB_VERSION = 1;
+    const IDB_STORE = "appState";
+
+    function openGmwDB() {
       return new Promise((resolve, reject) => {
         if (!window.indexedDB) { reject(new Error("IndexedDB 미지원")); return; }
         const req = indexedDB.open(IDB_NAME, IDB_VERSION);
@@ -839,7 +903,7 @@
             updatedAt: Date.now()
           };
         }
-        const db = await openDB();
+        const db = await openGmwDB();
         await new Promise((resolve, reject) => {
           const tx = db.transaction(IDB_STORE, "readwrite");
           tx.objectStore(IDB_STORE).put(library, "library");
@@ -853,7 +917,7 @@
 
     async function loadLibraryFromIDB() {
       try {
-        const db = await openDB();
+        const db = await openGmwDB();
         const saved = await new Promise((resolve, reject) => {
           const tx = db.transaction(IDB_STORE, "readonly");
           const req = tx.objectStore(IDB_STORE).get("library");
@@ -873,19 +937,21 @@
       }
     }
 
-    // DOM 참조
+    // =========================================================================
+    // DOM 요소 참조
+    // =========================================================================
     const els = {
       examTitle: document.getElementById("exam-title"),
       examSubtitle: document.getElementById("exam-subtitle"),
       headerAiDot: document.getElementById("header-ai-dot"),
       headerSyncDot: document.getElementById("header-sync-dot"),
       pdfUpload: document.getElementById("pdf-upload"),
-      answerPdfUpload: document.getElementById("answer-pdf-upload"),
       openResultBtn: document.getElementById("open-result-btn"),
       toggleOmrBtn: document.getElementById("toggle-omr-btn"),
       openToolsMenuBtn: document.getElementById("open-tools-menu-btn"),
       toolsMenuBackdrop: document.getElementById("tools-menu-backdrop"),
       closeToolsMenuBtn: document.getElementById("close-tools-menu-btn"),
+      answerPdfUpload: document.getElementById("answer-pdf-upload"),
       menuAnswerBtn: document.getElementById("menu-answer-btn"),
       menuResetBtn: document.getElementById("menu-reset-btn"),
       menuAiBtn: document.getElementById("menu-ai-btn"),
@@ -895,13 +961,13 @@
       exportJsonBtn: document.getElementById("export-json-btn"),
       importJsonInput: document.getElementById("import-json-input"),
       deleteExamBtn: document.getElementById("delete-exam-btn"),
-      inlineDeleteExamBtn: document.getElementById("inline-delete-exam-btn"),
       examSwitcher: document.getElementById("exam-switcher"),
+      inlineDeleteExamBtn: document.getElementById("inline-delete-exam-btn"),
       examSortSelect: document.getElementById("exam-sort-select"),
       modePracticeBtn: document.getElementById("mode-practice-btn"),
       modeExamBtn: document.getElementById("mode-exam-btn"),
-      subjectFilterTabs: document.getElementById("subject-filter-tabs"),
       filterScrollLeftBtn: document.getElementById("filter-scroll-left-btn"),
+      subjectFilterTabs: document.getElementById("subject-filter-tabs"),
       filterScrollRightBtn: document.getElementById("filter-scroll-right-btn"),
       progressBar: document.getElementById("progress-bar"),
       toastBanner: document.getElementById("toast-banner"),
@@ -925,8 +991,8 @@
       clearCurrentAnswerBtn: document.getElementById("clear-current-answer-btn"),
       sharedPassageBox: document.getElementById("shared-passage-box"),
       sharedPassageTitle: document.getElementById("shared-passage-title"),
-      sharedPassageBody: document.getElementById("shared-passage-body"),
       toggleSharedPassageBtn: document.getElementById("toggle-shared-passage-btn"),
+      sharedPassageBody: document.getElementById("shared-passage-body"),
       questionImageStage: document.getElementById("question-image-stage"),
       optionsList: document.getElementById("options-list"),
       feedbackBox: document.getElementById("feedback-box"),
@@ -960,6 +1026,9 @@
       finalScore: document.getElementById("final-score"),
       finalCorrect: document.getElementById("final-correct"),
       finalWrong: document.getElementById("final-wrong"),
+      restartBtn: document.getElementById("restart-btn"),
+      retryWrongBtn: document.getElementById("retry-wrong-btn"),
+      backToQuizBtn: document.getElementById("back-to-quiz-btn"),
       aiOverallMeta: document.getElementById("ai-overall-meta"),
       aiOverallGenerateBtn: document.getElementById("ai-overall-generate-btn"),
       aiOverallCopyBtn: document.getElementById("ai-overall-copy-btn"),
@@ -968,48 +1037,44 @@
       aiOverallError: document.getElementById("ai-overall-error"),
       aiOverallContent: document.getElementById("ai-overall-content"),
       resultOmrGrid: document.getElementById("result-omr-grid"),
-      reviewList: document.getElementById("review-list"),
       filterWrongBtn: document.getElementById("filter-wrong-btn"),
       filterAllBtn: document.getElementById("filter-all-btn"),
-      restartBtn: document.getElementById("restart-btn"),
-      retryWrongBtn: document.getElementById("retry-wrong-btn"),
-      backToQuizBtn: document.getElementById("back-to-quiz-btn"),
+      reviewList: document.getElementById("review-list"),
       pdfProgressOverlay: document.getElementById("pdf-progress-overlay"),
       pdfProgressTitle: document.getElementById("pdf-progress-title"),
       pdfProgressSub: document.getElementById("pdf-progress-sub"),
       pdfProgressBar: document.getElementById("pdf-progress-bar"),
       pdfProgressPct: document.getElementById("pdf-progress-pct"),
       answerPdfMatchModal: document.getElementById("answer-pdf-match-modal"),
-      closeAnswerMatchModalBtn: document.getElementById("close-answer-match-modal-btn"),
-      doneAnswerMatchModalBtn: document.getElementById("done-answer-match-modal-btn"),
       answerPdfMatchSub: document.getElementById("answer-pdf-match-sub"),
+      closeAnswerMatchModalBtn: document.getElementById("close-answer-match-modal-btn"),
       answerAutoMatchList: document.getElementById("answer-auto-match-list"),
       answerPdfTotalRows: document.getElementById("answer-pdf-total-rows"),
       answerPdfSearchInput: document.getElementById("answer-pdf-search-input"),
       answerPdfAllRows: document.getElementById("answer-pdf-all-rows"),
       applyAllMatchedAnswersBtn: document.getElementById("apply-all-matched-answers-btn"),
+      doneAnswerMatchModalBtn: document.getElementById("done-answer-match-modal-btn"),
       answerModal: document.getElementById("answer-modal"),
       closeAnswerModalBtn: document.getElementById("close-answer-modal-btn"),
-      doneAnswerModalBtn: document.getElementById("done-answer-modal-btn"),
       bulkAnswerInput: document.getElementById("bulk-answer-input"),
       applyBulkAnswerBtn: document.getElementById("apply-bulk-answer-btn"),
       modalAnswerGrid: document.getElementById("modal-answer-grid"),
+      doneAnswerModalBtn: document.getElementById("done-answer-modal-btn"),
       deleteExamModal: document.getElementById("delete-exam-modal"),
       closeDeleteExamModalBtn: document.getElementById("close-delete-exam-modal-btn"),
+      deleteExamTargetName: document.getElementById("delete-exam-target-name"),
       cancelDeleteExamBtn: document.getElementById("cancel-delete-exam-btn"),
       confirmDeleteExamBtn: document.getElementById("confirm-delete-exam-btn"),
-      deleteExamTargetName: document.getElementById("delete-exam-target-name"),
       resetModal: document.getElementById("reset-modal"),
-      closeResetModalBtn: document.getElementById("close-reset-modal-btn"),
-      cancelResetModalBtn: document.getElementById("cancel-reset-modal-btn"),
       resetModalSummary: document.getElementById("reset-modal-summary"),
-      resetWrongBadge: document.getElementById("reset-wrong-badge"),
+      closeResetModalBtn: document.getElementById("close-reset-modal-btn"),
       resetAllBtn: document.getElementById("reset-all-btn"),
       resetWrongBtn: document.getElementById("reset-wrong-btn"),
+      resetWrongBadge: document.getElementById("reset-wrong-badge"),
       resetCurrentBtn: document.getElementById("reset-current-btn"),
+      cancelResetModalBtn: document.getElementById("cancel-reset-modal-btn"),
       syncModal: document.getElementById("sync-modal"),
       closeSyncModalBtn: document.getElementById("close-sync-modal-btn"),
-      doneSyncModalBtn: document.getElementById("done-sync-modal-btn"),
       gistTokenInput: document.getElementById("gist-token-input"),
       gistIdInput: document.getElementById("gist-id-input"),
       copyGistIdBtn: document.getElementById("copy-gist-id-btn"),
@@ -1018,9 +1083,9 @@
       syncPushBtn: document.getElementById("sync-push-btn"),
       syncPullBtn: document.getElementById("sync-pull-btn"),
       saveSyncSettingsBtn: document.getElementById("save-sync-settings-btn"),
+      doneSyncModalBtn: document.getElementById("done-sync-modal-btn"),
       aiModal: document.getElementById("ai-modal"),
       closeAiModalBtn: document.getElementById("close-ai-modal-btn"),
-      doneAiModalBtn: document.getElementById("done-ai-modal-btn"),
       aiProviderSelect: document.getElementById("ai-provider-select"),
       aiApiKeyInput: document.getElementById("ai-api-key-input"),
       toggleAiKeyVisBtn: document.getElementById("toggle-ai-key-vis-btn"),
@@ -1029,24 +1094,32 @@
       aiBaseUrlInput: document.getElementById("ai-base-url-input"),
       aiTestStatus: document.getElementById("ai-test-status"),
       aiTestBtn: document.getElementById("ai-test-btn"),
-      saveAiSettingsBtn: document.getElementById("save-ai-settings-btn")
+      saveAiSettingsBtn: document.getElementById("save-ai-settings-btn"),
+      doneAiModalBtn: document.getElementById("done-ai-modal-btn")
     };
 
     // =========================================================================
-    // 공통 유틸리티 & 과목명 정규화 (타 과목 오인식 방지)
+    // 공통 유틸리티 & 과목/책형 정규화
     // =========================================================================
     function escapeHtml(str) {
-      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
     }
 
     function showToast(message, type = "info") {
       const styles = {
-        info: "bg-indigo-50 text-indigo-800 border-indigo-200",
-        success: "bg-emerald-50 text-emerald-800 border-emerald-200",
+        info: "bg-emerald-50 text-emerald-900 border-emerald-200",
+        success: "bg-emerald-50 text-emerald-800 border-emerald-300",
         error: "bg-rose-50 text-rose-800 border-rose-200"
       };
       els.toastContent.className = `rounded-xl px-4 py-3 text-xs sm:text-sm font-medium flex items-center justify-between shadow-xs border ${styles[type] || styles.info}`;
-      els.toastContent.innerHTML = `<span>${escapeHtml(message)}</span><button type="button" onclick="document.getElementById('toast-banner').classList.add('hidden')" class="ml-4 text-xs underline opacity-75 shrink-0">닫기</button>`;
+      els.toastContent.innerHTML = `
+        <span>${escapeHtml(message)}</span>
+        <button type="button" onclick="document.getElementById('toast-banner').classList.add('hidden')" class="ml-4 text-xs underline opacity-75 hover:opacity-100 shrink-0">닫기</button>
+      `;
       els.toastBanner.classList.remove("hidden");
     }
 
@@ -1054,9 +1127,9 @@
       els.pdfProgressOverlay.classList.toggle("hidden", !visible);
       if (title) els.pdfProgressTitle.textContent = title;
       if (sub) els.pdfProgressSub.textContent = sub;
-      const c = Math.min(100, Math.max(0, Math.round(pct)));
-      els.pdfProgressBar.style.width = `${c}%`;
-      els.pdfProgressPct.textContent = `${c}%`;
+      const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+      els.pdfProgressBar.style.width = `${clamped}%`;
+      els.pdfProgressPct.textContent = `${clamped}%`;
     }
 
     function copyTextToClipboard(text) {
@@ -1078,63 +1151,77 @@
       return map[String(ch || "").trim()] || null;
     }
 
-    /**
-     * 과목명 정규화: 괄호 부가설명 제거 + 공백/특수문자 제거
-     * 예: "행정학개론 (지방행정 포함)" -> "행정학개론", "영 어" -> "영어", "통신이론(지방9급)-D" -> "통신이론"
-     */
+    // 과목명 정규화: 괄호 부가설명, 책형 표기, 공백 제거 -> 완전 일치 비교용
     function normalizeSubjectKey(raw) {
       return String(raw || "")
-        .replace(/\.pdf$/i, "")
-        .replace(/\([^)]*\)/g, "")
-        .replace(/[-_](?:[A-Z]|[가나다라])(?:책형)?$/i, "")
-        .replace(/(?:지방|국가|서울시?)\s*9급/g, "")
-        .replace(/\d{4}년(?:도)?/g, "")
-        .replace(/\s+/g, "")
+        .replace(/\(.*?\)/g, "")
+        .replace(/[-_]\s*[A-Z가나다라]\b/gi, "")
+        .replace(/책형/g, "")
+        .replace(/[^가-힣a-zA-Z]/g, "")
         .trim();
     }
 
-    // 파일명 및 1페이지 상단 텍스트에서 과목명과 책형 추출
-    function detectSubjectAndBookType(filename, firstPageTokens) {
-      const baseName = filename.replace(/\.pdf$/i, "");
+    function detectSubjectAndBookType(title, firstPageTokens = []) {
+      const cleanTitle = String(title || "");
       let bookType = "";
-      const fileBookMatch = baseName.match(/[-_\s]([A-Z가나다라])(?:책형)?$/i);
-      if (fileBookMatch) bookType = fileBookMatch[1].toUpperCase();
+      const bookFromTitle = cleanTitle.match(/[-_\s]([A-Z가나다라])(?:\s*책형)?(?:\s*\(\d+\))?$/i);
+      if (bookFromTitle) bookType = bookFromTitle[1].toUpperCase();
 
-      let subject = normalizeSubjectKey(baseName);
+      const headerJoined = firstPageTokens.slice(0, 40).map(t => t.str).join(" ");
+      if (!bookType) {
+        const bookFromPdf = headerJoined.match(/([A-Z가나다라])\s*책형/i);
+        if (bookFromPdf) bookType = bookFromPdf[1].toUpperCase();
+      }
 
-      // 1페이지 상단 텍스트에서 알려진 과목명 확인 (파일명이 애매할 때 보강)
-      if (!subject || /^\d+$/.test(subject)) {
-        const topText = (firstPageTokens || [])
-          .filter(t => t.y > 680)
-          .map(t => t.str)
-          .join(" ")
-          .replace(/\s+/g, "");
-        const known = ["국어", "영어", "한국사", "전자공학개론", "통신이론", "컴퓨터일반", "정보보호론", "전기기기", "전기이론", "행정법총론", "행정학개론"];
-        for (const k of known) {
-          if (topText.includes(k)) { subject = k; break; }
+      const titleNorm = normalizeSubjectKey(cleanTitle);
+      let subject = "";
+      // 긴 과목명 우선 매칭 (예: 공업화학 vs 화학)
+      const sortedKnown = [...KNOWN_SUBJECTS].sort((a, b) => b.length - a.length);
+      for (const s of sortedKnown) {
+        if (titleNorm.includes(s)) { subject = s; break; }
+      }
+      if (!subject) {
+        const headerNorm = normalizeSubjectKey(headerJoined);
+        for (const s of sortedKnown) {
+          if (headerNorm.includes(s)) { subject = s; break; }
         }
       }
-      return { subject: subject || baseName, bookType };
+      return { subject: subject || titleNorm || cleanTitle, bookType };
     }
 
     function updateHeaderStatusIndicators() {
       const aiOk = isAiConfigured();
-      els.headerAiDot.className = `w-2 h-2 rounded-full shrink-0 ${aiOk ? "bg-violet-500" : "bg-slate-300"}`;
+      els.headerAiDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${aiOk ? "bg-violet-500" : "bg-slate-300"}`;
       els.menuAiBadge.textContent = aiOk ? (aiConfig.model || "연결됨") : "미설정";
       els.menuAiBadge.className = aiOk
         ? "text-[11px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 max-w-[120px] truncate"
         : "text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500";
 
       const syncOk = Boolean((syncConfig.token || "").trim() && (syncConfig.gistId || "").trim());
-      els.headerSyncDot.className = `w-2 h-2 rounded-full shrink-0 ${syncOk ? "bg-emerald-500" : "bg-slate-300"}`;
-      els.menuSyncBadge.textContent = syncConfig.lastSyncedAt || (syncOk ? "연결됨" : "로컬");
+      els.headerSyncDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${syncOk ? "bg-emerald-500" : "bg-slate-300"}`;
+      if (syncConfig.lastSyncedAt) {
+        els.menuSyncBadge.textContent = syncConfig.lastSyncedAt;
+        els.menuSyncBadge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800";
+      } else if (syncOk) {
+        els.menuSyncBadge.textContent = "연결됨";
+        els.menuSyncBadge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800";
+      } else {
+        els.menuSyncBadge.textContent = "로컬";
+        els.menuSyncBadge.className = "text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500";
+      }
     }
 
-    function openToolsMenu() { updateHeaderStatusIndicators(); els.toolsMenuBackdrop.classList.remove("hidden"); }
-    function closeToolsMenu() { els.toolsMenuBackdrop.classList.add("hidden"); }
+    function openToolsMenu() {
+      updateHeaderStatusIndicators();
+      els.toolsMenuBackdrop.classList.remove("hidden");
+    }
+
+    function closeToolsMenu() {
+      els.toolsMenuBackdrop.classList.add("hidden");
+    }
 
     // =========================================================================
-    // 목록 정렬 · 통계 · 필터링
+    // 시험 목록 정렬 · 통계 · 화면 렌더링
     // =========================================================================
     function getSortedExamList() {
       const list = Object.values(library.exams || {});
@@ -1142,7 +1229,7 @@
         if (examSortMode === "subject") {
           const sa = String(a.subject || a.title || "");
           const sb = String(b.subject || b.title || "");
-          if (sa !== sb) return sa.localeCompare(sb, "ko");
+          if (sa !== sb) return sa.localeCompare(sb, "ko", { numeric: true });
           return (b.updatedAt || 0) - (a.updatedAt || 0);
         }
         if (examSortMode === "name") {
@@ -1152,19 +1239,20 @@
           const pa = (a.userAnswers || []).filter(v => v !== null).length / Math.max(1, (a.questions || []).length);
           const pb = (b.userAnswers || []).filter(v => v !== null).length / Math.max(1, (b.questions || []).length);
           if (pa !== pb) return pa - pb;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
         }
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
     }
 
     function getStats() {
-      let correct = 0, wrong = 0, solved = 0;
       const total = state.questions.length;
-      state.questions.forEach((q, i) => {
-        const p = state.userAnswers[i];
-        if (p !== null) {
+      let correct = 0, wrong = 0, solved = 0;
+      state.questions.forEach((q, idx) => {
+        const picked = state.userAnswers[idx];
+        if (picked !== null) {
           solved++;
-          if (p === q.answer) correct++;
+          if (picked === q.answer) correct++;
           else wrong++;
         }
       });
@@ -1172,27 +1260,28 @@
       return { correct, wrong, solved, total, score100 };
     }
 
-    function getActiveIndices() {
-      if (!state.examId || !state.questions.length) return [];
-      if (state.wrongFilterOnly && !isExamMode()) {
-        const wrongIdx = [];
-        state.questions.forEach((q, i) => {
-          if (state.userAnswers[i] !== null && state.userAnswers[i] !== q.answer) wrongIdx.push(i);
+    function getFilteredIndices() {
+      if (!state.examId || state.questions.length === 0) return [];
+      if (state.activeFilter === "wrong_only" && !isExamMode()) {
+        const w = [];
+        state.questions.forEach((q, idx) => {
+          const p = state.userAnswers[idx];
+          if (p !== null && p !== q.answer) w.push(idx);
         });
-        if (wrongIdx.length > 0) return wrongIdx;
+        return w.length ? w : state.questions.map((_, i) => i);
       }
       return state.questions.map((_, i) => i);
     }
 
-    // =========================================================================
-    // UI 렌더링
-    // =========================================================================
     function renderExamSwitcher() {
       els.examSwitcher.innerHTML = "";
-      els.examSortSelect.value = examSortMode;
+      if (els.examSortSelect) els.examSortSelect.value = examSortMode;
       const list = getSortedExamList();
-      if (!list.length) {
-        els.examSwitcher.innerHTML = `<option value="">불러온 문제지 없음</option>`;
+      if (list.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "불러온 문제지 없음";
+        els.examSwitcher.appendChild(opt);
         els.examSwitcher.disabled = true;
         els.deleteExamBtn.classList.add("hidden");
         els.inlineDeleteExamBtn.classList.add("hidden");
@@ -1203,8 +1292,8 @@
         const opt = document.createElement("option");
         opt.value = ex.id;
         const solved = (ex.userAnswers || []).filter(v => v !== null).length;
-        const ansMatched = (ex.questions || []).some(q => q.answerMatched);
-        opt.textContent = `${ex.title} (${solved}/${ex.questions.length}${ansMatched ? "" : " · 정답미입력"})`;
+        const ansOk = (ex.questions || []).some(q => q.answerMatched);
+        opt.textContent = `${ex.title} (${solved}/${ex.questions.length}${ansOk ? "" : " · 정답미입력"})`;
         if (ex.id === state.examId) opt.selected = true;
         els.examSwitcher.appendChild(opt);
       });
@@ -1221,53 +1310,57 @@
       els.modeExamBtn.className = exam
         ? "px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-rose-600 text-white shadow-2xs transition"
         : "px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 hover:text-slate-900 transition";
-      if (exam) state.wrongFilterOnly = false;
+      if (exam && state.activeFilter === "wrong_only") state.activeFilter = "all";
     }
 
     function updateFilterScrollButtons() {
       const el = els.subjectFilterTabs;
+      if (!el) return;
       els.filterScrollLeftBtn.classList.toggle("hidden", el.scrollLeft <= 4);
       els.filterScrollRightBtn.classList.toggle("hidden", el.scrollLeft + el.clientWidth >= el.scrollWidth - 4);
     }
 
     function renderSubjectFilterTabs() {
       const list = getSortedExamList();
-      if (!list.length) {
-        els.subjectFilterTabs.innerHTML = `<span class="text-xs text-slate-400 px-1">문제지 PDF를 올리면 과목별 빠른 전환 탭이 표시됩니다</span>`;
+      els.subjectFilterTabs.innerHTML = "";
+      if (list.length === 0) {
+        els.subjectFilterTabs.innerHTML = `<span class="text-xs text-slate-400 px-1">문제지 PDF를 올리면 과목 빠른 전환 탭이 표시됩니다</span>`;
         requestAnimationFrame(updateFilterScrollButtons);
         return;
       }
 
-      els.subjectFilterTabs.innerHTML = "";
+      // 과목 빠른 전환 칩
       list.forEach(ex => {
         const btn = document.createElement("button");
         btn.type = "button";
-        const active = ex.id === state.examId && !state.wrongFilterOnly;
-        const label = ex.subject || ex.title;
-        btn.className = active
+        const isCurrent = ex.id === state.examId && state.activeFilter !== "wrong_only";
+        btn.className = isCurrent
           ? "shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-2xs transition"
-          : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-800 border border-slate-200 transition";
-        btn.textContent = ex.bookType ? `${label} (${ex.bookType})` : label;
+          : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200 transition";
+        btn.textContent = ex.subject || ex.title;
         btn.addEventListener("click", () => {
-          state.wrongFilterOnly = false;
-          activateExam(ex.id, true);
+          state.activeFilter = "all";
+          if (ex.id !== state.examId) activateExam(ex.id, true);
+          else { renderSubjectFilterTabs(); renderQuestion(); }
         });
         els.subjectFilterTabs.appendChild(btn);
       });
 
+      // 연습모드일 때 오답만 필터 칩 추가
       if (!isExamMode() && state.examId) {
         const { wrong } = getStats();
         const wBtn = document.createElement("button");
         wBtn.type = "button";
-        wBtn.className = state.wrongFilterOnly
+        const active = state.activeFilter === "wrong_only";
+        wBtn.className = active
           ? "shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-rose-600 text-white shadow-2xs transition"
           : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition";
-        wBtn.textContent = `❌ 현재 과목 오답만 (${wrong})`;
+        wBtn.textContent = `❌ 오답만 (${wrong})`;
         wBtn.addEventListener("click", () => {
-          if (wrong === 0) { showToast("현재 과목에 오답 문항이 없습니다.", "info"); return; }
-          state.wrongFilterOnly = !state.wrongFilterOnly;
-          const indices = getActiveIndices();
-          if (!indices.includes(state.currentIndex)) state.currentIndex = indices[0];
+          if (wrong === 0) { showToast("현재 오답 문항이 없습니다.", "info"); return; }
+          state.activeFilter = state.activeFilter === "wrong_only" ? "all" : "wrong_only";
+          const idxs = getFilteredIndices();
+          if (!idxs.includes(state.currentIndex)) state.currentIndex = idxs[0] || 0;
           els.resultContainer.classList.add("hidden");
           els.quizContainer.classList.remove("hidden");
           els.mobileBottomBar.classList.remove("hidden");
@@ -1280,6 +1373,39 @@
       requestAnimationFrame(updateFilterScrollButtons);
     }
 
+    function renderOMR() {
+      if (!state.examId || state.questions.length === 0) {
+        els.omrGrid.innerHTML = "";
+        return;
+      }
+      const examMode = isExamMode();
+      els.omrLegend.innerHTML = examMode
+        ? `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>선택됨</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span>미풀이</span>`
+        : `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>정답</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>오답</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span>미풀이</span>`;
+
+      els.omrGrid.innerHTML = "";
+      state.questions.forEach((q, idx) => {
+        const picked = state.userAnswers[idx];
+        const isCurrent = idx === state.currentIndex;
+        let style = "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200";
+        if (picked !== null) {
+          if (examMode) style = "bg-emerald-500 text-white border-emerald-600";
+          else style = picked === q.answer ? "bg-emerald-500 text-white border-emerald-600" : "bg-rose-500 text-white border-rose-600";
+        }
+        if (isCurrent) style += " ring-2 ring-emerald-600 ring-offset-1";
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `py-2 rounded-lg text-xs font-bold border transition ${style}`;
+        btn.textContent = `${q.num}`;
+        btn.addEventListener("click", () => jumpToQuestion(idx));
+        els.omrGrid.appendChild(btn);
+      });
+    }
+
     function activateExam(examId, persist = true) {
       const target = examId ? library.exams[examId] : null;
       if (!target) {
@@ -1290,7 +1416,8 @@
         state.questions = [];
         state.userAnswers = [];
         state.currentIndex = 0;
-        state.wrongFilterOnly = false;
+        state.activeFilter = "all";
+        state.reviewFilter = "all";
         els.resultContainer.classList.add("hidden");
         els.quizContainer.classList.remove("hidden");
         els.mobileBottomBar.classList.remove("hidden");
@@ -1306,12 +1433,13 @@
       }
       state.examId = target.id;
       state.examTitle = target.title;
-      state.subject = target.subject || normalizeSubjectKey(target.title);
+      state.subject = target.subject || "";
       state.bookType = target.bookType || "";
       state.questions = target.questions;
       state.userAnswers = target.userAnswers;
       state.currentIndex = Math.min(Math.max(0, target.currentIndex || 0), Math.max(0, target.questions.length - 1));
-      state.wrongFilterOnly = false;
+      state.activeFilter = "all";
+      state.reviewFilter = "all";
 
       els.resultContainer.classList.add("hidden");
       els.quizContainer.classList.remove("hidden");
@@ -1323,49 +1451,10 @@
       if (persist) saveLibraryToIDB();
     }
 
-    function renderOMR() {
-      if (!state.examId || !state.questions.length) { els.omrGrid.innerHTML = ""; return; }
-      const examMode = isExamMode();
-      els.omrLegend.innerHTML = examMode
-        ? `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block"></span>선택됨</span>
-           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span>미풀이</span>`
-        : `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>정답</span>
-           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>오답</span>
-           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span>미풀이</span>`;
-
-      els.omrGrid.innerHTML = "";
-      state.questions.forEach((q, idx) => {
-        const picked = state.userAnswers[idx];
-        let style = "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200";
-        if (picked !== null) {
-          style = examMode
-            ? "bg-emerald-600 text-white border-emerald-700"
-            : (picked === q.answer ? "bg-emerald-500 text-white border-emerald-600" : "bg-rose-500 text-white border-rose-600");
-        }
-        if (idx === state.currentIndex) style += " ring-2 ring-emerald-600 ring-offset-1";
-
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `py-2 rounded-lg text-xs font-bold border transition ${style}`;
-        btn.textContent = `${q.num}`;
-        btn.addEventListener("click", () => {
-          state.wrongFilterOnly = false;
-          state.currentIndex = idx;
-          els.resultContainer.classList.add("hidden");
-          els.quizContainer.classList.remove("hidden");
-          els.mobileBottomBar.classList.remove("hidden");
-          renderSubjectFilterTabs();
-          renderQuestion();
-          saveLibraryToIDB();
-        });
-        els.omrGrid.appendChild(btn);
-      });
-    }
-
     function renderQuestion() {
       updateSolveModeUI();
 
-      if (!state.examId || !state.questions.length) {
+      if (!state.examId || state.questions.length === 0) {
         els.examTitle.textContent = "9급 공무원 기출 CBT";
         els.examSubtitle.textContent = "국어 · 영어 · 전자공학개론 · 통신이론 PDF를 업로드하세요";
         els.questionBadge.textContent = "대기 중";
@@ -1374,28 +1463,27 @@
         els.solveModeBadge.classList.toggle("hidden", !isExamMode());
         els.solvedCount.textContent = "0";
         els.totalCount.textContent = "0";
+        els.scoreNow.textContent = "0";
         els.scoreDivider.classList.add("hidden");
         els.scoreNowWrap.classList.add("hidden");
         els.progressBar.style.width = "0%";
-        els.sharedPassageBox.classList.add("hidden");
-        els.headerAiExplainBtn.classList.add("hidden");
         els.clearCurrentAnswerBtn.classList.add("hidden");
-        els.optionsList.innerHTML = "";
-        els.feedbackBox.classList.add("hidden");
-        els.aiExplanationCard.classList.add("hidden");
+        els.headerAiExplainBtn.classList.add("hidden");
+        els.sharedPassageBox.classList.add("hidden");
+        els.questionHintLabel.textContent = "상단 [문제 PDF] 버튼으로 국어·영어·전자공학개론·통신이론 PDF를 불러오세요.";
         els.questionImageStage.innerHTML = `
           <div class="text-center py-10 px-4 max-w-md space-y-4">
             <div class="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center text-2xl font-bold">📘</div>
             <div class="space-y-1.5">
               <div class="text-base font-extrabold text-slate-900">불러온 9급 공무원 문제지가 없습니다</div>
               <p class="text-xs sm:text-sm text-slate-500 leading-relaxed">
-                국어·영어·전자공학개론·통신이론 PDF를 여러 개 한 번에 올릴 수 있습니다.<br />
+                여러 과목 PDF를 한 번에 선택해 올릴 수 있으며, 회로도·수식·공통 지문이 원본 그대로 보존됩니다.<br />
                 올린 뒤 <strong>[도구 → 공식 정답표 PDF 불러오기]</strong>로 과목별 정답을 자동 매칭하세요.
               </p>
             </div>
             <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
               <label for="pdf-upload" class="cursor-pointer inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition">
-                <span>문제 PDF 불러오기 (다중 선택 가능)</span>
+                <span>문제지 PDF 불러오기</span>
               </label>
               <button type="button" onclick="openSyncModal()" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 transition">
                 <span>☁️ 클라우드 복원</span>
@@ -1403,33 +1491,36 @@
             </div>
           </div>
         `;
+        els.optionsList.innerHTML = "";
+        els.feedbackBox.classList.add("hidden");
+        els.aiExplanationCard.classList.add("hidden");
+        els.omrPanel.classList.add("hidden");
         els.prevBtn.disabled = true;
         els.nextBtn.disabled = true;
         els.mobilePrevBtn.disabled = true;
         els.mobileNextBtn.disabled = true;
         els.mobileOmrLabel.textContent = "목록 (0/0)";
+        renderExamSwitcher();
         return;
       }
 
-      const indices = getActiveIndices();
+      const indices = getFilteredIndices();
       if (!indices.includes(state.currentIndex)) state.currentIndex = indices[0];
       const pos = indices.indexOf(state.currentIndex);
       const q = state.questions[state.currentIndex];
+      const total = state.questions.length;
       const picked = state.userAnswers[state.currentIndex];
       const isAnswered = picked !== null;
       const examMode = isExamMode();
-      const { solved, total, score100 } = getStats();
+      const { solved, score100 } = getStats();
 
       els.examTitle.textContent = state.examTitle;
-      els.examSubtitle.textContent = `${state.subject || "기출"}${state.bookType ? " · " + state.bookType + "책형" : ""} · 총 ${total}문항 · ${examMode ? "실전모드" : "연습모드"}`;
-
-      els.questionBadge.textContent = state.wrongFilterOnly
-        ? `${q.num}번 (오답 ${pos + 1}/${indices.length})`
-        : `${q.num}번 / ${total}`;
-      els.questionSubjectBadge.classList.remove("hidden");
-      els.questionSubjectBadge.textContent = state.subject || "과목";
+      els.examSubtitle.textContent = `${state.subject || "9급 과목"}${state.bookType ? ` · ${state.bookType}책형` : ""} · 총 ${total}문항 · ${examMode ? "실전모드" : "연습모드"}`;
+      els.questionBadge.textContent = state.activeFilter === "all" ? `${q.num}번 / ${total}` : `${q.num}번 (오답 ${pos + 1}/${indices.length})`;
+      els.questionSubjectBadge.classList.toggle("hidden", !state.subject);
+      els.questionSubjectBadge.textContent = state.subject;
       els.questionBooktypeBadge.classList.toggle("hidden", !state.bookType);
-      if (state.bookType) els.questionBooktypeBadge.textContent = `${state.bookType}책형`;
+      els.questionBooktypeBadge.textContent = `${state.bookType}책형`;
       els.solveModeBadge.classList.toggle("hidden", !examMode);
 
       els.solvedCount.textContent = String(solved);
@@ -1442,34 +1533,30 @@
       els.clearCurrentAnswerBtn.classList.toggle("hidden", !isAnswered);
       els.headerAiExplainBtn.classList.toggle("hidden", examMode);
       els.questionHintLabel.textContent = examMode
-        ? "실전모드 진행 중 — 정답과 점수는 [시험 종료 · 채점]에서 한 번에 확인됩니다."
-        : (q.answerMatched ? "아래 ①~④ 번호를 눌러 답을 선택하세요. (키보드 1~4 지원)" : "⚠️ 정답 미등록 상태입니다. [도구 → 공식 정답표 PDF 불러오기]로 정답을 연결하세요.");
+        ? "실전모드 진행 중 — 정답과 점수는 결과 화면에서 일괄 공개됩니다."
+        : "아래 ①~④ 번호를 눌러 답을 선택하세요. (키보드 1~4 지원)";
 
-      // 공통 지문 ([A~B]) 표시
+      // 공통 지문 표시
       if (q.sharedPassageUrl) {
         els.sharedPassageBox.classList.remove("hidden");
         els.sharedPassageTitle.textContent = `📖 ${q.sharedPassageLabel || "공통 지문"}`;
         els.sharedPassageBody.classList.remove("hidden");
         els.toggleSharedPassageBtn.textContent = "접기";
-        els.sharedPassageBody.innerHTML = `<img src="${q.sharedPassageUrl}" alt="공통 지문" class="max-w-full w-auto h-auto rounded-xl border border-amber-200 bg-white shadow-2xs" />`;
+        els.sharedPassageBody.innerHTML = `<img src="${q.sharedPassageUrl}" alt="공통 지문" class="max-w-full rounded-xl bg-white border border-amber-200 shadow-2xs" />`;
       } else {
         els.sharedPassageBox.classList.add("hidden");
+        els.sharedPassageBody.innerHTML = "";
       }
 
-      // 문항 이미지 표시
-      const cropUrls = Array.isArray(q.fullQuestionCropUrls) && q.fullQuestionCropUrls.length > 0
-        ? q.fullQuestionCropUrls
-        : (q.fullQuestionCropUrl ? [q.fullQuestionCropUrl] : []);
-
-      if (cropUrls.length > 0) {
-        els.questionImageStage.innerHTML = cropUrls.map((url, idx) => `
-          <img src="${url}" alt="${q.num}번 문제 ${idx + 1}" class="max-w-full w-auto h-auto rounded-xl bg-white border border-slate-200 shadow-2xs ${idx > 0 ? "mt-2" : ""}" />
-        `).join("");
+      // 문제 이미지 표시
+      const cropUrl = q.fullQuestionCropUrl || (Array.isArray(q.fullQuestionCropUrls) ? q.fullQuestionCropUrls[0] : "");
+      if (cropUrl) {
+        els.questionImageStage.innerHTML = `<img src="${cropUrl}" alt="${q.num}번 문제" class="max-w-full w-auto h-auto rounded-xl bg-white border border-slate-200 shadow-2xs" />`;
       } else {
-        els.questionImageStage.innerHTML = `<div class="py-8 text-sm text-slate-500">${q.num}번 문항 이미지가 없습니다.</div>`;
+        els.questionImageStage.innerHTML = `<div class="text-xs text-slate-500 py-8">${q.num}번 문항 이미지를 표시할 수 없습니다.</div>`;
       }
 
-      // 4지선다 버튼
+      // 4지선다 버튼 렌더링
       els.optionsList.innerHTML = "";
       for (let optNum = 1; optNum <= 4; optNum++) {
         const btn = document.createElement("button");
@@ -1507,7 +1594,7 @@
         els.optionsList.appendChild(btn);
       }
 
-      // 즉시 채점 박스 (연습모드)
+      // 즉시 채점 피드백 & AI 해설
       if (isAnswered && !examMode) {
         const isCorrect = picked === q.answer;
         els.feedbackBox.classList.remove("hidden");
@@ -1516,7 +1603,7 @@
           els.feedbackIcon.className = "w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 font-bold text-white bg-emerald-600";
           els.feedbackIcon.textContent = "✓";
           els.feedbackTitle.className = "font-bold text-base text-emerald-900";
-          els.feedbackTitle.textContent = `정답입니다! (${CIRCLED_NUMS[q.answer - 1]}번 · +5점)`;
+          els.feedbackTitle.textContent = `정답입니다! (${CIRCLED_NUMS[q.answer - 1]}번)`;
         } else {
           els.feedbackBox.className = "mt-5 rounded-2xl p-4 sm:p-5 border animate-fade-in bg-rose-50/70 border-rose-200";
           els.feedbackIcon.className = "w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 font-bold text-white bg-rose-600";
@@ -1524,7 +1611,7 @@
           els.feedbackTitle.className = "font-bold text-base text-rose-900";
           els.feedbackTitle.textContent = `오답입니다. 정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.`;
         }
-        els.feedbackExplanation.textContent = q.explanation || `공식 정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.`;
+        els.feedbackExplanation.textContent = q.explanation || `정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.`;
       } else {
         els.feedbackBox.classList.add("hidden");
       }
@@ -1551,7 +1638,7 @@
     }
 
     async function handleSelectOption(optNum) {
-      if (!state.examId) return;
+      if (!state.examId || state.questions.length === 0) return;
       const cur = state.userAnswers[state.currentIndex];
       state.userAnswers[state.currentIndex] = cur === optNum ? null : optNum;
       renderSubjectFilterTabs();
@@ -1571,10 +1658,11 @@
     }
 
     function goPrevQuestion() {
-      const indices = getActiveIndices();
-      const pos = indices.indexOf(state.currentIndex);
+      if (!state.examId) return;
+      const idxs = getFilteredIndices();
+      const pos = idxs.indexOf(state.currentIndex);
       if (pos > 0) {
-        state.currentIndex = indices[pos - 1];
+        state.currentIndex = idxs[pos - 1];
         renderQuestion();
         saveLibraryToIDB();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1582,10 +1670,11 @@
     }
 
     function goNextQuestion() {
-      const indices = getActiveIndices();
-      const pos = indices.indexOf(state.currentIndex);
-      if (pos < indices.length - 1) {
-        state.currentIndex = indices[pos + 1];
+      if (!state.examId) return;
+      const idxs = getFilteredIndices();
+      const pos = idxs.indexOf(state.currentIndex);
+      if (pos < idxs.length - 1) {
+        state.currentIndex = idxs[pos + 1];
         renderQuestion();
         saveLibraryToIDB();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1596,7 +1685,8 @@
     }
 
     function jumpToQuestion(idx) {
-      state.wrongFilterOnly = false;
+      if (!state.examId || idx < 0 || idx >= state.questions.length) return;
+      state.activeFilter = "all";
       state.currentIndex = idx;
       els.resultContainer.classList.add("hidden");
       els.quizContainer.classList.remove("hidden");
@@ -1608,8 +1698,8 @@
     }
 
     function renderResults() {
-      if (!state.examId || !state.questions.length) {
-        showToast("불러온 시험이 없습니다.", "info");
+      if (!state.examId || state.questions.length === 0) {
+        showToast("불러온 문제지가 없습니다.", "info");
         return;
       }
       els.quizContainer.classList.add("hidden");
@@ -1617,14 +1707,13 @@
       els.resultContainer.classList.remove("hidden");
 
       const { correct, wrong, solved, total, score100 } = getStats();
-      let badgeCls = "bg-emerald-100 text-emerald-800";
-      let badgeText = "🎉 고득점 안정권 (80점 이상)";
-      if (score100 < 40) { badgeCls = "bg-rose-100 text-rose-800"; badgeText = "⚠️ 과락 주의 (40점 미만)"; }
-      else if (score100 < 60) { badgeCls = "bg-amber-100 text-amber-900"; badgeText = "📚 기본기 보완 필요 (40~59점)"; }
-      else if (score100 < 80) { badgeCls = "bg-sky-100 text-sky-800"; badgeText = "👍 합격권 근접 (60~79점)"; }
-
-      els.resultBadge.className = `inline-flex items-center px-3.5 py-1 rounded-full text-xs font-bold mb-3 ${badgeCls}`;
-      els.resultBadge.textContent = badgeText;
+      const isPass = score100 >= 40;
+      els.resultBadge.className = `inline-flex items-center px-3.5 py-1 rounded-full text-xs font-bold mb-3 ${
+        score100 >= 80 ? "bg-emerald-100 text-emerald-800"
+        : isPass ? "bg-sky-100 text-sky-800"
+        : "bg-rose-100 text-rose-800"
+      }`;
+      els.resultBadge.textContent = score100 >= 80 ? "🎉 고득점 달성 (80점 이상)" : (isPass ? "✓ 과락 면제 (40점 이상)" : "⚠️ 과락 주의 (40점 미만)");
       els.resultExamName.textContent = `${state.examTitle} · 풀이 ${solved}/${total}문항`;
       els.finalScore.textContent = `${score100}점`;
       els.finalCorrect.textContent = `${correct}개`;
@@ -1663,32 +1752,29 @@
       items.forEach(({ q, idx, picked, isCorrect }) => {
         const card = document.createElement("div");
         card.className = `p-4 rounded-xl border ${isCorrect ? "bg-white border-slate-200" : "bg-rose-50/40 border-rose-200"}`;
-        const badgeCls = picked === null ? "bg-slate-200 text-slate-700" : (isCorrect ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800");
         const statusLabel = picked === null ? "미풀이" : (isCorrect ? "정답" : "오답");
+        const badgeCls = picked === null ? "bg-slate-200 text-slate-700" : (isCorrect ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800");
         const hasAi = Boolean(q.aiExplanation && q.aiExplanation.trim());
-        const cropUrl = q.fullQuestionCropUrl || "";
-
         card.innerHTML = `
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
             <span class="text-xs font-bold px-2.5 py-0.5 rounded-md ${badgeCls}">${q.num}번 · ${statusLabel}</span>
             <div class="flex items-center gap-1.5">
               <button type="button" data-ai-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200">${hasAi ? "🔄 AI 재생성" : "✨ AI 해설"}</button>
-              <button type="button" data-jump-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200">문항 이동</button>
+              <button type="button" data-jump-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200">문항 이동</button>
             </div>
           </div>
           <div class="text-xs sm:text-sm flex gap-4 mb-2">
             <span class="${isCorrect ? "text-emerald-700" : "text-rose-700"} font-semibold">• 내 선택: ${picked ? CIRCLED_NUMS[picked - 1] : "미응답"}</span>
             <span class="text-emerald-700 font-bold">• 정답: ${CIRCLED_NUMS[q.answer - 1]}</span>
           </div>
-          ${cropUrl ? `<details class="mb-2"><summary class="cursor-pointer text-xs font-semibold text-emerald-700 hover:underline">문제 이미지 펼쳐보기</summary>${q.sharedPassageUrl ? `<img src="${q.sharedPassageUrl}" class="mt-2 max-w-full rounded-lg border border-amber-200 bg-white" />` : ""}<img src="${cropUrl}" class="mt-2 max-w-full rounded-lg border border-slate-200 bg-white" /></details>` : ""}
-          ${hasAi ? `<div class="mt-2 p-3.5 rounded-xl bg-violet-50/70 border border-violet-200"><div class="ai-markdown text-xs sm:text-sm text-slate-800">${renderSafeMarkdown(q.aiExplanation)}</div></div>` : ""}
+          ${q.fullQuestionCropUrl ? `<details class="mb-2"><summary class="cursor-pointer text-xs font-semibold text-emerald-700 hover:underline">문제 이미지 보기</summary><img src="${q.fullQuestionCropUrl}" class="mt-2 max-w-full rounded-lg border border-slate-200 bg-white" /></details>` : ""}
+          ${hasAi ? `<div class="mt-2 p-3 rounded-xl bg-violet-50/70 border border-violet-200"><div class="ai-markdown text-xs sm:text-sm text-slate-800">${renderSafeMarkdown(q.aiExplanation)}</div></div>` : ""}
         `;
         card.querySelector("[data-jump-idx]").addEventListener("click", () => jumpToQuestion(idx));
         const aiBtn = card.querySelector("[data-ai-idx]");
         aiBtn.addEventListener("click", async () => {
           if (!ensureAiConfiguredOrOpenModal()) return;
-          aiBtn.disabled = true;
-          aiBtn.textContent = "생성 중...";
+          aiBtn.disabled = true; aiBtn.textContent = "생성 중...";
           await generateAiExplanationForIndex(idx, { force: true });
           renderReviewList();
         });
@@ -1697,9 +1783,9 @@
     }
 
     // =========================================================================
-    // 9급 공무원 2단 PDF 파서 (20문항 · 공통 지문 [A~B] 자동 연결 · 회로도/수식 원본 크롭)
+    // 9급 공무원 2단 PDF 파서 (텍스트 + OCR 하이브리드 · 공통 지문 [A~B] · 20문항 완전 보간)
     // =========================================================================
-    function trimCanvasWhitespace(sourceCanvas, sx, sy, sw, sh, pad = 10, maxOutWidth = 960) {
+    function trimCanvasWhitespace(sourceCanvas, sx, sy, sw, sh, pad = 12, maxOutWidth = 1000) {
       if (sw <= 10 || sh <= 10) return null;
       const ctx = sourceCanvas.getContext("2d");
       const data = ctx.getImageData(sx, sy, sw, sh).data;
@@ -1726,10 +1812,119 @@
       octx.fillStyle = "#ffffff";
       octx.fillRect(0, 0, out.width, out.height);
       octx.drawImage(sourceCanvas, cx, cy, cw, ch, 0, 0, out.width, out.height);
-      return out.toDataURL("image/jpeg", 0.84);
+      return out.toDataURL("image/jpeg", 0.85);
     }
 
-    function selectBestMonotonicAnchors20(candidates, minGapPx = 90) {
+    function findHorizontalWhitespaceBands20(canvas, sx, sw, topY, bottomY) {
+      const ctx = canvas.getContext("2d");
+      const sh = bottomY - topY;
+      if (sh <= 20) return [];
+      const data = ctx.getImageData(sx, topY, sw, sh).data;
+      const isBlankRow = new Uint8Array(sh);
+
+      for (let y = 0; y < sh; y++) {
+        let darkCount = 0;
+        for (let x = 0; x < sw; x += 3) {
+          const idx = (y * sw + x) * 4;
+          if (data[idx] < 228 || data[idx + 1] < 228 || data[idx + 2] < 228) {
+            darkCount++;
+            if (darkCount > 2) break;
+          }
+        }
+        if (darkCount <= 2) isBlankRow[y] = 1;
+      }
+
+      const bands = [];
+      let inBand = false, start = 0;
+      const leftCheckW = Math.max(18, Math.floor(sw * 0.09));
+
+      for (let y = 0; y < sh; y++) {
+        if (isBlankRow[y] && !inBand) {
+          inBand = true;
+          start = y;
+        } else if ((!isBlankRow[y] || y === sh - 1) && inBand) {
+          inBand = false;
+          const end = y;
+          const h = end - start;
+          if (h >= 8) {
+            let leftInk = 0;
+            let isBoxTop = false;
+            const cStart = Math.min(sh - 1, end + 1);
+            const cEnd = Math.min(sh, end + 26);
+            for (let cy = cStart; cy < cEnd; cy += 2) {
+              let rowDark = 0, rowSamples = 0;
+              for (let cx = 0; cx < sw; cx += 3) {
+                const idx = (cy * sw + cx) * 4;
+                const isDark = data[idx] < 210 || data[idx + 1] < 210 || data[idx + 2] < 210;
+                rowSamples++;
+                if (isDark) {
+                  rowDark++;
+                  if (cx < leftCheckW) leftInk++;
+                }
+              }
+              if (rowSamples > 0 && rowDark / rowSamples >= 0.5) isBoxTop = true;
+            }
+            bands.push({
+              yStart: topY + start,
+              yEnd: topY + end,
+              mid: topY + Math.floor((start + end) / 2),
+              height: h,
+              hasLeftInk: leftInk >= 4,
+              isBoxTop
+            });
+          }
+        }
+      }
+      return bands;
+    }
+
+    function pickSplitYs20(bands, segTop, segBottom, count) {
+      if (count <= 1) return [];
+      const segH = segBottom - segTop;
+      const res = [];
+      for (let k = 1; k < count; k++) {
+        const idealY = segTop + Math.floor((segH * k) / count);
+        const rad = Math.max(45, Math.floor(segH * 0.34));
+        const nearby = bands.filter(b => b.mid > segTop + 45 && b.mid < segBottom - 45 && Math.abs(b.mid - idealY) <= rad);
+        if (nearby.length) {
+          nearby.sort((a, b) => {
+            const sa = (a.hasLeftInk && !a.isBoxTop ? 70 : 0) - (a.isBoxTop ? 80 : 0) + Math.min(a.height, 50) * 1.4 - (Math.abs(a.mid - idealY) / rad) * 18;
+            const sb = (b.hasLeftInk && !b.isBoxTop ? 70 : 0) - (b.isBoxTop ? 80 : 0) + Math.min(b.height, 50) * 1.4 - (Math.abs(b.mid - idealY) / rad) * 18;
+            return sb - sa;
+          });
+          res.push(Math.min(nearby[0].yEnd - 3, nearby[0].mid + 4));
+        } else {
+          res.push(idealY);
+        }
+      }
+      return res;
+    }
+
+    function fillMissingYPxInCol20(items, bands, colTop, colBottom) {
+      let i = 0;
+      while (i < items.length) {
+        if (items[i].yPx !== null) { i++; continue; }
+        let j = i;
+        while (j < items.length && items[j].yPx === null) j++;
+        const missing = j - i;
+        const prevY = i > 0 ? items[i - 1].yPx : colTop;
+        const nextY = j < items.length ? items[j].yPx : colBottom;
+        if (i === 0) {
+          items[0].yPx = colTop;
+          if (missing > 1) {
+            const splits = pickSplitYs20(bands, colTop, nextY, missing);
+            for (let k = 1; k < missing; k++) items[k].yPx = splits[k - 1];
+          }
+        } else {
+          const splits = pickSplitYs20(bands, prevY, nextY, missing + 1);
+          for (let k = 0; k < missing; k++) items[i + k].yPx = splits[k];
+        }
+        i = j;
+      }
+      items.sort((a, b) => a.yPx - b.yPx);
+    }
+
+    function selectBestMonotonicAnchors20(candidates, minGapPx = 60) {
       if (!candidates.length) return [];
       const sorted = [...candidates].sort((a, b) => a.colIdx - b.colIdx || a.yPx - b.yPx || b.score - a.score);
       const n = sorted.length;
@@ -1754,17 +1949,25 @@
       return chain;
     }
 
-    function parseGongmuwon20Pdf(pagesData, fallbackTitle) {
+    // 9급 공식 PDF 헤더 라인 판별 (상단 10% 영역의 시험명/과목명/책형/쪽 번호만 정확히 제외)
+    function isRunningHeaderLine(text, yPdf, pageHeight) {
+      if (yPdf > pageHeight * 0.945) return true;
+      if (yPdf > pageHeight * 0.875) {
+        if (/공개경쟁임용|필기시험|책형|\d+\s*쪽/.test(text)) return true;
+        if (/^(국\s*어|영\s*어|한국사|전자공학개론|통신이론|컴퓨터일반|정보보호론)$/.test(text.replace(/\s+/g, ""))) return true;
+      }
+      return false;
+    }
+
+    function extractGongmuwonTextCandidates(pagesData) {
       const candidates = [];
-      const sharedPassageHeaders = []; // { startNum, endNum, label, colIdx, yPx, page }
+      const sharedPassageHeaders = [];
 
       for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
         const page = pagesData[pIdx];
-        const midX = page.width * 0.5;
+        const midX = page.width * 0.498;
         const scale = page.scale || 2.0;
-        // 9급 공식 PDF 헤더 제외 (상단 9% 제외, 하단 3% 제외)
-        const topLimitY = page.height * (page.pageNum === 1 ? 0.89 : 0.925);
-        const bottomLimitY = page.height * 0.03;
+        const bottomLimitY = page.height * 0.025;
 
         const cols = [
           { col: "left", colIdx: pIdx * 2, xMin: 0, xMax: midX },
@@ -1772,31 +1975,48 @@
         ];
 
         for (const c of cols) {
+          const colW = c.xMax - c.xMin;
           const colTokens = page.tokens
-            .filter(t => t.x >= c.xMin && t.x < c.xMax && t.y <= topLimitY && t.y >= bottomLimitY)
+            .filter(t => t.x >= c.xMin - 4 && t.x < c.xMax && t.y >= bottomLimitY)
             .sort((a, b) => b.y - a.y || a.x - b.x);
           if (!colTokens.length) continue;
 
-          // 해당 단의 실제 왼쪽 기준 X좌표 (공문서·보기 상자 내부의 들여쓰기된 "1.", "2." 배제 핵심!)
-          const colMinX = Math.min(...colTokens.map(t => t.x));
-
+          // Y좌표 줄 묶기
           const lines = [];
           for (const t of colTokens) {
             const last = lines[lines.length - 1];
-            if (last && Math.abs(last.y - t.y) <= 5.5) last.tokens.push(t);
+            if (last && Math.abs(last.y - t.y) <= 6) last.tokens.push(t);
             else lines.push({ y: t.y, tokens: [t] });
           }
 
+          // 헤더 줄 제외 후, 실제 본문 줄들의 왼쪽 기준 X(하위 15% 분위수) 산출 — 회로도/여백 노이즈에 흔들리지 않음
+          const bodyLines = [];
           for (const line of lines) {
             line.tokens.sort((a, b) => a.x - b.x);
-            const first = line.tokens[0];
             const text = line.tokens.map(t => t.str).join(" ").trim();
-            const yPx = Math.max(0, Math.floor((page.height - (line.y + 15)) * scale));
-            const indent = first.x - colMinX;
+            if (isRunningHeaderLine(text, line.y, page.height)) continue;
+            bodyLines.push({ y: line.y, firstX: line.tokens[0].x, text, tokens: line.tokens });
+          }
+          if (!bodyLines.length) continue;
 
-            // 공통 지문 헤더 탐지: 예) [6~7] 다음 글을 읽고 물음에 답하시오. / [1~5] 밑줄 친...
-            const rangeMatch = text.match(/^\[\s*(\d{1,2})\s*[~∼\-]\s*(\d{1,2})\s*\](.*)$/);
-            if (rangeMatch && indent <= 24) {
+          const xs = bodyLines.map(l => l.firstX).sort((a, b) => a - b);
+          const dominantLeftX = xs[Math.min(xs.length - 1, Math.floor(xs.length * 0.12))];
+
+          // 먼저 이 단에서 문항 번호 후보들의 최소 X를 찾아 기준선 보정
+          const colRawCands = [];
+
+          for (const line of bodyLines) {
+            const text = line.text;
+            const relX = line.firstX - c.xMin;
+            // 단의 왼쪽 26% 바깥에 있는 텍스트는 문제 번호가 아님
+            if (relX > colW * 0.26) continue;
+
+            const yPx = Math.max(0, Math.floor((page.height - (line.y + 18)) * scale));
+            const indent = Math.max(0, line.firstX - dominantLeftX);
+
+            // 공통 지문 헤더 탐지: [6~7], [1~5], [12~13] 등 (토큰 분리 "[ 6 ~ 7 ]" 포함)
+            const rangeMatch = text.match(/^\[\s*(\d{1,2})\s*[~∼\-–]\s*(\d{1,2})\s*\](.*)$/);
+            if (rangeMatch && indent <= 32) {
               const sNum = parseInt(rangeMatch[1], 10);
               const eNum = parseInt(rangeMatch[2], 10);
               if (sNum >= 1 && eNum <= 20 && eNum > sNum) {
@@ -1813,52 +2033,254 @@
               continue;
             }
 
-            // 문항 번호 탐지: 왼쪽 기준선(colMinX)에서 +18pt 이내에 있는 "1." ~ "20."
-            const qMatch = text.match(/^(\d{1,2})\.(?:\s|$)/);
-            if (qMatch && indent <= 18) {
+            // 문항 번호 탐지: "1.", "1 .", "1.공통", "12 ." 모두 허용 (소수점 "1.5"는 제외)
+            const qMatch = text.match(/^(\d{1,2})\s*\.(?!\d)(.*)$/);
+            if (qMatch) {
               const qNum = parseInt(qMatch[1], 10);
               if (qNum >= 1 && qNum <= 20) {
-                // 왼쪽 기준선에 딱 붙어 있을수록 높은 점수 (들여쓰기된 공문서 항목 1. 2. 3. 자동 탈락)
-                const score = 100 - indent * 4;
-                candidates.push({
+                colRawCands.push({
                   num: qNum,
                   colIdx: c.colIdx,
                   page,
                   col: c.col,
+                  firstX: line.firstX,
                   yPx,
-                  textSnippet: text,
-                  score
+                  textSnippet: text
                 });
               }
+            }
+          }
+
+          if (colRawCands.length) {
+            // 이 단의 문항 번호 후보 중 가장 왼쪽 X를 기준으로 공문서 내부 들여쓰기 항목(1. 2. 3.) 감점
+            const minNumX = Math.min(...colRawCands.map(item => item.firstX));
+            for (const item of colRawCands) {
+              const numIndent = item.firstX - minNumX;
+              // 14pt 이상 안쪽으로 들여쓰기된 번호(예: 국어 1번 <공문서> 안의 1. 2. 3.)는 제외
+              if (numIndent > 14) continue;
+              const score = 110 - numIndent * 4;
+              candidates.push({
+                num: item.num,
+                colIdx: item.colIdx,
+                page: item.page,
+                col: item.col,
+                yPx: item.yPx,
+                textSnippet: item.textSnippet,
+                score
+              });
             }
           }
         }
       }
 
-      const anchors = selectBestMonotonicAnchors20(candidates, 85);
-      if (anchors.length < 15) return null;
+      return { candidates, sharedPassageHeaders };
+    }
 
-      // 공통 지문 크롭 맵 생성: [startNum~endNum] 헤더 Y ~ startNum 문항 시작 Y
-      const anchorByNum = new Map(anchors.map(a => [a.num, a]));
-      const sharedPassageMap = new Map(); // qNum -> { url, label }
+    // 텍스트 레이어가 누락·깨진 PDF를 위한 Tesseract.js 좌측 번호 띠 OCR 보조 탐지기
+    async function extractGongmuwonOcrCandidates(pagesData, colBands, fileLabel = "") {
+      if (!window.Tesseract) return [];
+      const ocrCands = [];
+      let worker = null;
+      const totalCols = pagesData.length * 2;
 
-      for (const sh of sharedPassageHeaders) {
-        const firstQ = anchorByNum.get(sh.startNum);
-        if (!firstQ) continue;
-        const w = sh.page.canvas.width;
-        const h = sh.page.canvas.height;
+      try {
+        showPdfProgress(true, `이미지 OCR 번호 탐지 중...`, `${fileLabel} 좌측 번호 띠 스캔 준비`, 35);
+        worker = await Tesseract.createWorker("eng");
+        await worker.setParameters({ tessedit_char_whitelist: "0123456789." });
+
+        for (let cIdx = 0; cIdx < totalCols; cIdx++) {
+          const page = pagesData[Math.floor(cIdx / 2)];
+          const isLeft = cIdx % 2 === 0;
+          const w = page.canvas.width;
+          const h = page.canvas.height;
+          const midPx = Math.floor(w * 0.5);
+          const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
+          const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
+          const colTop = Math.floor(h * (page.pageNum === 1 ? 0.105 : 0.065));
+          const colBottom = Math.floor(h * 0.968);
+
+          const pct = 38 + Math.round((cIdx / totalCols) * 50);
+          showPdfProgress(true, `번호 위치 OCR 스캔 중 (${cIdx + 1}/${totalCols}단)`, `${fileLabel} · ${page.pageNum}쪽`, pct);
+
+          const colW = ex - sx;
+          const stripW = Math.max(40, Math.floor(colW * 0.11));
+          const stripH = colBottom - colTop;
+          const stripCanvas = document.createElement("canvas");
+          stripCanvas.width = stripW * 2;
+          stripCanvas.height = stripH * 2;
+          const sctx = stripCanvas.getContext("2d");
+          sctx.fillStyle = "#ffffff";
+          sctx.fillRect(0, 0, stripCanvas.width, stripCanvas.height);
+          sctx.drawImage(page.canvas, sx, colTop, stripW, stripH, 0, 0, stripCanvas.width, stripCanvas.height);
+
+          const imgData = sctx.getImageData(0, 0, stripCanvas.width, stripCanvas.height);
+          const d = imgData.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+            const v = g < 185 ? 0 : 255;
+            d[i] = d[i + 1] = d[i + 2] = v;
+          }
+          sctx.putImageData(imgData, 0, 0);
+
+          const { data } = await worker.recognize(stripCanvas);
+          const words = data.words || [];
+          const bands = colBands[cIdx] || [];
+
+          for (const wd of words) {
+            const clean = (wd.text || "").trim();
+            const m = clean.match(/^(\d{1,2})(\.?)$/);
+            if (!m) continue;
+            const qNum = parseInt(m[1], 10);
+            if (qNum < 1 || qNum > 20) continue;
+            const bh = wd.bbox.y1 - wd.bbox.y0;
+            if (bh < 10 || bh > 90) continue;
+            const xRatio = wd.bbox.x0 / stripCanvas.width;
+            if (xRatio > 0.58) continue;
+
+            let yPx = Math.max(colTop, colTop + Math.floor(wd.bbox.y0 / 2) - 8);
+            let score = (wd.confidence || 50) + (m[2] === "." ? 45 : 0) - xRatio * 35;
+
+            const isNearTop = (yPx - colTop) <= 55;
+            if (isNearTop) {
+              score += 35;
+            } else {
+              const aboveBand = bands.find(b => b.yEnd >= yPx - 36 && b.yStart <= yPx + 10);
+              if (aboveBand) {
+                score += aboveBand.isBoxTop ? -20 : 40;
+                yPx = Math.max(colTop, Math.min(yPx, aboveBand.yEnd - 3));
+              } else {
+                score -= 45;
+              }
+            }
+
+            ocrCands.push({
+              num: qNum,
+              colIdx: cIdx,
+              page,
+              col: isLeft ? "left" : "right",
+              yPx,
+              textSnippet: "",
+              score
+            });
+          }
+        }
+        await worker.terminate();
+      } catch (err) {
+        console.warn("9급 OCR 보조 탐지 실패:", err);
+        if (worker) { try { await worker.terminate(); } catch (_) {} }
+      }
+      return ocrCands;
+    }
+
+    async function parseGongmuwon20Pdf(pagesData, fallbackTitle) {
+      const totalCols = pagesData.length * 2;
+
+      // 모든 단의 가로 여백 띠 사전 계산
+      const colMetaList = [];
+      const colBands = [];
+      for (let cIdx = 0; cIdx < totalCols; cIdx++) {
+        const page = pagesData[Math.floor(cIdx / 2)];
+        const isLeft = cIdx % 2 === 0;
+        const w = page.canvas.width;
+        const h = page.canvas.height;
         const midPx = Math.floor(w * 0.5);
-        const sx = sh.col === "left" ? Math.floor(w * 0.025) : midPx + 2;
-        const ex = sh.col === "left" ? midPx - 2 : Math.floor(w * 0.975);
-        const colBottom = Math.floor(h * 0.96);
+        const sx = isLeft ? Math.floor(w * 0.022) : midPx + 2;
+        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.978);
+        const colTop = Math.floor(h * (page.pageNum === 1 ? 0.105 : 0.062));
+        const colBottom = Math.floor(h * 0.968);
+        colMetaList.push({ page, isLeft, sx, ex, colTop, colBottom });
+        colBands.push(findHorizontalWhitespaceBands20(page.canvas, sx, ex - sx, colTop, colBottom));
+      }
 
-        let endY = colBottom;
-        if (firstQ.colIdx === sh.colIdx && firstQ.yPx > sh.yPx + 20) {
+      // 1단계: 텍스트 좌표 후보 추출 + 여백 경계 정밀 스냅
+      const { candidates: textCands, sharedPassageHeaders } = extractGongmuwonTextCandidates(pagesData);
+      for (const cand of textCands) {
+        const cm = colMetaList[cand.colIdx];
+        const bands = colBands[cand.colIdx];
+        const aboveBand = bands.find(b => b.yEnd >= cand.yPx - 28 && b.yStart <= cand.yPx + 12);
+        if (aboveBand) {
+          cand.yPx = Math.max(cm.colTop, Math.min(cand.yPx, aboveBand.yEnd - 3));
+        }
+      }
+
+      let anchors = selectBestMonotonicAnchors20(textCands, 58);
+
+      // 2단계: 텍스트만으로 18문항 미만이면 자동으로 OCR 번호 띠 스캔을 병합해 누락 방지
+      if (anchors.length < 18) {
+        const ocrCands = await extractGongmuwonOcrCandidates(pagesData, colBands, fallbackTitle);
+        const mergedCands = [...textCands, ...ocrCands];
+        const mergedAnchors = selectBestMonotonicAnchors20(mergedCands, 58);
+        if (mergedAnchors.length > anchors.length) {
+          anchors = mergedAnchors;
+        }
+      }
+
+      if (anchors.length < 6) return null;
+
+      // 3단계: 1~20번 중 빠진 번호가 있으면 앞뒤 확정 앵커 사이의 단에 여백 보간으로 20문항 완성
+      const anchorByNum = new Map(anchors.map(a => [a.num, a]));
+      const colBuckets = Array.from({ length: totalCols }, () => []);
+      anchors.forEach(a => colBuckets[a.colIdx].push({ ...a }));
+
+      for (let num = 1; num <= 20; num++) {
+        if (anchorByNum.has(num)) continue;
+        let prevA = null, nextA = null;
+        for (let k = num - 1; k >= 1; k--) { if (anchorByNum.has(k)) { prevA = anchorByNum.get(k); break; } }
+        for (let k = num + 1; k <= 20; k++) { if (anchorByNum.has(k)) { nextA = anchorByNum.get(k); break; } }
+
+        let targetColIdx = 0;
+        if (prevA && nextA) {
+          if (prevA.colIdx === nextA.colIdx) {
+            targetColIdx = prevA.colIdx;
+          } else {
+            const cands = [];
+            for (let c = prevA.colIdx; c <= nextA.colIdx; c++) cands.push(c);
+            cands.sort((a, b) => colBuckets[a].length - colBuckets[b].length || a - b);
+            targetColIdx = cands[0];
+          }
+        } else if (prevA) {
+          targetColIdx = Math.min(totalCols - 1, colBuckets[prevA.colIdx].length < 2 ? prevA.colIdx : prevA.colIdx + 1);
+        } else if (nextA) {
+          targetColIdx = Math.max(0, colBuckets[nextA.colIdx].length < 2 ? nextA.colIdx : nextA.colIdx - 1);
+        } else {
+          targetColIdx = Math.min(totalCols - 1, Math.floor(((num - 1) / 20) * totalCols));
+        }
+
+        const cm = colMetaList[targetColIdx];
+        colBuckets[targetColIdx].push({
+          num,
+          colIdx: targetColIdx,
+          page: cm.page,
+          col: cm.isLeft ? "left" : "right",
+          yPx: null,
+          textSnippet: ""
+        });
+      }
+
+      // 단 내부 누락 yPx 여백 분할 보간
+      for (let cIdx = 0; cIdx < totalCols; cIdx++) {
+        const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
+        if (!items.length) continue;
+        if (items.some(it => it.yPx === null)) {
+          fillMissingYPxInCol20(items, colBands[cIdx], colMetaList[cIdx].colTop, colMetaList[cIdx].colBottom);
+        }
+      }
+
+      // 확정된 20문항 앵커 맵으로 공통 지문([A~B]) 크롭
+      const finalAnchorByNum = new Map();
+      colBuckets.forEach(list => list.forEach(it => finalAnchorByNum.set(it.num, it)));
+
+      const sharedPassageMap = new Map();
+      for (const sh of sharedPassageHeaders) {
+        const firstQ = finalAnchorByNum.get(sh.startNum);
+        if (!firstQ) continue;
+        const cm = colMetaList[sh.colIdx];
+        let endY = cm.colBottom;
+        if (firstQ.colIdx === sh.colIdx && firstQ.yPx > sh.yPx + 18) {
           endY = firstQ.yPx - 4;
         }
-        // 지문 영역이 의미 있는 높이(30px 이상)일 때만 크롭
-        if (endY - sh.yPx >= 30) {
-          const url = trimCanvasWhitespace(sh.page.canvas, sx, sh.yPx, ex - sx, endY - sh.yPx);
+        if (endY - sh.yPx >= 24) {
+          const url = trimCanvasWhitespace(cm.page.canvas, cm.sx, sh.yPx, cm.ex - cm.sx, endY - sh.yPx);
           if (url) {
             for (let n = sh.startNum; n <= sh.endNum; n++) {
               sharedPassageMap.set(n, { url, label: sh.label });
@@ -1867,37 +2289,23 @@
         }
       }
 
-      // 각 단별 문항 경계 계산 (공통 지문 헤더가 다음 문항 위에 있으면 그 위에서 멈추도록 처리)
-      const totalCols = pagesData.length * 2;
-      const colItems = Array.from({ length: totalCols }, () => []);
-      anchors.forEach(a => colItems[a.colIdx].push(a));
-
+      // 최종 20문항 이미지 크롭
       const questions = [];
       for (let cIdx = 0; cIdx < totalCols; cIdx++) {
-        const items = colItems[cIdx].sort((a, b) => a.yPx - b.yPx);
+        const items = colBuckets[cIdx].sort((a, b) => a.yPx - b.yPx);
         if (!items.length) continue;
-
-        const page = pagesData[Math.floor(cIdx / 2)];
-        const isLeft = cIdx % 2 === 0;
-        const w = page.canvas.width;
-        const h = page.canvas.height;
-        const midPx = Math.floor(w * 0.5);
-        const sx = isLeft ? Math.floor(w * 0.025) : midPx + 2;
-        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.975);
-        const colBottom = Math.floor(h * 0.962);
-
+        const cm = colMetaList[cIdx];
         const colHeaders = sharedPassageHeaders.filter(sh => sh.colIdx === cIdx);
 
         for (let i = 0; i < items.length; i++) {
           const cur = items[i];
-          const startY = Math.max(Math.floor(h * 0.06), cur.yPx);
-          let endY = i < items.length - 1 ? items[i + 1].yPx - 4 : colBottom;
+          const startY = Math.max(cm.colTop, cur.yPx);
+          let endY = i < items.length - 1 ? items[i + 1].yPx - 4 : cm.colBottom;
 
-          // 만약 현재 문항 아래에 다음 세트용 [A~B] 공통 지문 헤더가 있다면 거기서 자르기
-          const nextHeader = colHeaders.find(sh => sh.yPx > startY + 30 && sh.yPx < endY);
+          const nextHeader = colHeaders.find(sh => sh.yPx > startY + 25 && sh.yPx < endY);
           if (nextHeader) endY = nextHeader.yPx - 4;
 
-          const cropUrl = trimCanvasWhitespace(page.canvas, sx, startY, ex - sx, Math.max(30, endY - startY));
+          const cropUrl = trimCanvasWhitespace(cm.page.canvas, cm.sx, startY, cm.ex - cm.sx, Math.max(30, endY - startY));
           const shared = sharedPassageMap.get(cur.num);
 
           questions.push({
@@ -1931,6 +2339,7 @@
 
       let lastCreatedId = null;
       let successCount = 0;
+      const failedNames = [];
 
       try {
         for (let fIdx = 0; fIdx < files.length; fIdx++) {
@@ -1963,8 +2372,8 @@
             pagesData.push({ pageNum: p, width: vp.width, height: vp.height, scale: SCALE, canvas, tokens });
           }
 
-          const parsed = parseGongmuwon20Pdf(pagesData, file.name.replace(/\.pdf$/i, ""));
-          if (parsed && parsed.questions.length >= 15) {
+          const parsed = await parseGongmuwon20Pdf(pagesData, file.name.replace(/\.pdf$/i, ""));
+          if (parsed && parsed.questions.length >= 10) {
             const newId = `gmw_${Date.now()}_${fIdx}`;
             library.exams[newId] = {
               id: newId,
@@ -1979,6 +2388,8 @@
             };
             lastCreatedId = newId;
             successCount++;
+          } else {
+            failedNames.push(file.name);
           }
         }
 
@@ -1986,7 +2397,8 @@
         if (lastCreatedId) {
           activateExam(lastCreatedId, true);
           triggerAutoSyncDebounced();
-          showToast(`총 ${successCount}개 과목 문제지 분석 완료! [도구 → 공식 정답표 PDF 불러오기]로 정답을 매칭하세요.`, "success");
+          const failNote = failedNames.length ? ` (인식 실패: ${failedNames.join(", ")})` : "";
+          showToast(`총 ${successCount}개 과목 문제지 분석 완료!${failNote} [도구 → 공식 정답표 PDF 불러오기]로 정답을 매칭하세요.`, failedNames.length ? "info" : "success");
         } else {
           showToast("9급 공무원 20문항 형식을 인식하지 못했습니다.", "error");
         }
