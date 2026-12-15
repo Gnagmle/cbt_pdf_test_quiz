@@ -693,7 +693,14 @@
           <span class="text-xs font-bold text-slate-800">자동 동기화 활성화</span>
           <input id="auto-sync-checkbox" type="checkbox" checked class="w-4 h-4 accent-sky-600 rounded" />
         </label>
-        <div id="sync-modal-status" class="text-xs text-slate-600 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">로컬 브라우저 저장 중</div>
+        <label class="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+          <div>
+            <div class="text-xs font-bold text-slate-800">문제 이미지 포함 백업 (자동 압축)</div>
+            <div class="text-[11px] text-slate-500">끄면 풀이·정답·AI해설만 초경량(수십 KB)으로 백업됩니다</div>
+          </div>
+          <input id="sync-include-images-checkbox" type="checkbox" checked class="w-4 h-4 accent-sky-600 rounded shrink-0" />
+        </label>
+        <div id="sync-modal-status" class="text-xs text-slate-600 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 whitespace-pre-line">로컬 브라우저 저장 중</div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button id="sync-push-btn" type="button" class="py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold bg-sky-600 hover:bg-sky-700 text-white transition">↑ 지금 업로드 (백업)</button>
           <button id="sync-pull-btn" type="button" class="py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition">↓ 지금 불러오기 (복원)</button>
@@ -810,7 +817,7 @@
     let examSortMode = "year_desc";
     let activeYearFilter = "all"; // "all" | "2026" | "2025" | ... | "unknown"
     let solveMode = "practice"; // "practice" | "exam"
-    let syncConfig = { token: "", gistId: "", autoSync: true, lastSyncedAt: null };
+    let syncConfig = { token: "", gistId: "", autoSync: true, includeImages: true, lastSyncedAt: null };
     let aiConfig = { provider: "gemini", apiKey: "", model: "gemini-2.5-flash", baseUrl: "" };
 
     let activeSingleAiAbort = null;
@@ -1014,6 +1021,7 @@
       gistIdInput: document.getElementById("gist-id-input"),
       copyGistIdBtn: document.getElementById("copy-gist-id-btn"),
       autoSyncCheckbox: document.getElementById("auto-sync-checkbox"),
+      syncIncludeImagesCheckbox: document.getElementById("sync-include-images-checkbox"),
       syncModalStatus: document.getElementById("sync-modal-status"),
       syncPushBtn: document.getElementById("sync-push-btn"),
       syncPullBtn: document.getElementById("sync-pull-btn"),
@@ -1033,7 +1041,88 @@
     };
 
     // =========================================================================
-    // 공통 유틸리티 & 연도/과목 정규화
+    // IndexedDB 영구 저장소 (GongmuwonCBT_DB)
+    // =========================================================================
+    const IDB_NAME = "GongmuwonCBT_DB";
+    const IDB_VERSION = 1;
+    const IDB_STORE = "appState";
+
+    function openGmwDB() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("IndexedDB 미지원")); return; }
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = e => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveLibraryToIDB() {
+      try {
+        library.activeExamId = state.examId;
+        library.updatedAt = Date.now();
+        if (state.examId && library.exams[state.examId]) {
+          const cur = library.exams[state.examId];
+          library.exams[state.examId] = {
+            ...cur,
+            id: state.examId,
+            title: state.examTitle,
+            subject: state.subject,
+            bookType: state.bookType,
+            year: state.year || cur.year || extractExamYear(state.examTitle),
+            questions: state.questions,
+            userAnswers: state.userAnswers,
+            currentIndex: state.currentIndex,
+            updatedAt: Date.now()
+          };
+        }
+        const db = await openGmwDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, "readwrite");
+          tx.objectStore(IDB_STORE).put(library, "library");
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (err) {
+        console.warn("IndexedDB 저장 경고:", err);
+      }
+    }
+
+    async function loadLibraryFromIDB() {
+      try {
+        const db = await openGmwDB();
+        const saved = await new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, "readonly");
+          const req = tx.objectStore(IDB_STORE).get("library");
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+        if (saved && saved.exams && typeof saved.exams === "object") {
+          Object.values(saved.exams).forEach(ex => {
+            if (!ex.year) ex.year = extractExamYear(ex.title || "");
+            if (!ex.subject) {
+              const det = detectSubjectAndBookType(ex.title || "", "");
+              if (det.subject) ex.subject = det.subject;
+              if (!ex.bookType && det.bookType) ex.bookType = det.bookType;
+            }
+          });
+          library = saved;
+          const sorted = getSortedExamList();
+          const targetId = (library.activeExamId && library.exams[library.activeExamId])
+            ? library.activeExamId
+            : (sorted[0]?.id || null);
+          activateExam(targetId, false);
+        }
+      } catch (err) {
+        console.warn("IndexedDB 로드 경고:", err);
+      }
+    }
+
+    // =========================================================================
+    // 공통 유틸리티 · 연도/과목 정규화
     // =========================================================================
     function escapeHtml(str) {
       return String(str || "")
@@ -1085,6 +1174,63 @@
       return map[String(ch || "").trim()] || null;
     }
 
+    function extractExamYear(...sources) {
+      for (const src of sources) {
+        const s = String(src || "");
+        const m4 = s.match(/(20[1-3]\d)\s*(?:년도|년)?/);
+        if (m4) return parseInt(m4[1], 10);
+        const m2 = s.match(/(?:^|[^0-9])([1-3]\d)\s*년/);
+        if (m2) return 2000 + parseInt(m2[1], 10);
+      }
+      return null;
+    }
+
+    // 과목명 비교용 정규화 (부가설명 괄호만 제거하고 (26년 국어) 같은 괄호 안 과목명은 보존)
+    function normalizeSubjectKey(raw) {
+      let s = String(raw || "").trim();
+      s = s.replace(/\((?:지방|국가|서울|9급|7급|공개|경쟁|임용|포함|회계원리|원가회계|지방행정|선택|필수)[^)]*\)/g, "");
+      s = s.replace(/[()\[\]]/g, " ");
+      s = s.replace(/(?:20[1-3]\d|[1-3]\d)\s*(?:년도|년)/g, " ");
+      s = s.replace(/[-_]?[A-E가나다라마]\s*(?:책형)?$/i, "");
+      s = s.replace(/\s+/g, "");
+      return s;
+    }
+
+    const KNOWN_SUBJECTS = [
+      "전자공학개론", "통신이론", "전기이론", "전기기기", "컴퓨터일반", "정보보호론",
+      "행정법총론", "행정학개론", "사회복지학개론", "교육학개론", "응용역학개론",
+      "자료조직개론", "재배학개론", "정보봉사개론", "지적전산학개론", "환경공학개론",
+      "화학공학일반", "지역사회간호", "간호관리", "건축계획", "건축구조", "공업화학",
+      "공중보건", "기계설계", "기계일반", "보건행정", "식용작물", "안전관리론",
+      "임업경영", "재난관리론", "지적측량", "토목설계", "지방세법", "회계학",
+      "한국사", "조림", "화학", "국어", "영어"
+    ];
+
+    function detectSubjectAndBookType(fileName, firstPageText = "") {
+      const combinedFile = String(fileName || "").replace(/\.pdf$/i, "");
+      const cleanFile = combinedFile.replace(/\s+/g, "");
+      const cleanPage = String(firstPageText || "").replace(/\s+/g, "");
+      let subject = "";
+
+      for (const subj of KNOWN_SUBJECTS) {
+        if (cleanFile.includes(subj)) { subject = subj; break; }
+      }
+      if (!subject) {
+        for (const subj of KNOWN_SUBJECTS) {
+          if (cleanPage.includes(subj)) { subject = subj; break; }
+        }
+      }
+
+      let bookType = "";
+      const bookFileMatch = combinedFile.match(/[-_\s(]([A-E가나다라마])(?:\s*책형)?(?:\)|$)/i);
+      if (bookFileMatch) bookType = bookFileMatch[1].toUpperCase();
+      if (!bookType) {
+        const bookPageMatch = String(firstPageText || "").match(/([A-E가나다라마])\s*책형/i);
+        if (bookPageMatch) bookType = bookPageMatch[1].toUpperCase();
+      }
+      return { subject, bookType };
+    }
+
     function updateHeaderStatusIndicators() {
       const aiOk = isAiConfigured();
       els.headerAiDot.className = `w-2 h-2 rounded-full shrink-0 transition-colors ${aiOk ? "bg-violet-500" : "bg-slate-300"}`;
@@ -1111,171 +1257,36 @@
       updateHeaderStatusIndicators();
       els.toolsMenuBackdrop.classList.remove("hidden");
     }
-    function closeToolsMenu() { els.toolsMenuBackdrop.classList.add("hidden"); }
-
-    function extractExamYear(text) {
-      const s = String(text || "");
-      const m4 = s.match(/(20[1-3]\d)\s*(?:년도|년|[-_.\s]|$)/);
-      if (m4) return parseInt(m4[1], 10);
-      const m2 = s.match(/(?:^|[^0-9])([1-3]\d)\s*(?:년도|년)/);
-      if (m2) return 2000 + parseInt(m2[1], 10);
-      return null;
-    }
-
-    function formatShortYear(year) {
-      if (!year) return "연도미상";
-      return `${String(year).slice(-2)}년`;
-    }
-
-    // 과목명 정확 비교용 정규화 (괄호 부가설명·연도·공백 제거, "(26년 국어)" 같은 괄호 파일명은 보호)
-    function normalizeSubjectKey(raw) {
-      let s = String(raw || "").replace(/\.pdf$/i, "").trim();
-      // 부가 설명 괄호만 제거 (지방9급, 국가9급, 포함 등)
-      s = s.replace(/\([^)]*(?:지방|국가|서울|9급|7급|포함|책형|공채|경채|정답|가안)[^)]*\)/g, " ");
-      // 괄호로 감싸인 연도+과목명 "(26년 국어)" 등은 괄호만 벗김
-      s = s.replace(/[()[\]]/g, " ");
-      // 연도·책형·시험명 잡음 제거
-      s = s.replace(/20[1-3]\d\s*(?:년도|년)?/g, " ");
-      s = s.replace(/(?:^|\s)[1-3]\d\s*(?:년도|년)/g, " ");
-      s = s.replace(/[-_]\s*[A-Za-z가-힣]\s*$/g, " ");
-      s = s.replace(/[A-Za-z]\s*책형/g, " ");
-      s = s.replace(/\s+/g, "");
-      return s;
-    }
-
-    function detectSubjectAndBookType(fileName, firstPageText) {
-      const yearFromName = extractExamYear(fileName);
-      const yearFromText = extractExamYear(firstPageText);
-      const year = yearFromName || yearFromText || null;
-
-      let bookType = "";
-      const btFile = fileName.match(/[-_\s]([A-Ea-e가나다라])\s*(?:책형)?(?:\.pdf)?$/i);
-      if (btFile) bookType = btFile[1].toUpperCase();
-      if (!bookType) {
-        const btText = firstPageText.match(/([A-Ea-e가나다라])\s*책형/);
-        if (btText) bookType = btText[1].toUpperCase();
-      }
-
-      // 1순위: 파일명에서 과목명 추출
-      let subject = normalizeSubjectKey(fileName);
-      // 2순위: 알려진 대표 과목이 본문/파일명에 있으면 깔끔한 이름 채택
-      const knownSubjects = [
-        "전자공학개론", "통신이론", "전기이론", "전기기기", "컴퓨터일반", "정보보호론",
-        "행정법총론", "행정학개론", "사회복지학개론", "응용역학개론", "토목설계",
-        "건축계획", "건축구조", "기계일반", "기계설계", "환경공학개론", "회계학",
-        "지방세법", "한국사", "국어", "영어"
-      ];
-      for (const ks of knownSubjects) {
-        if (subject === ks || normalizeSubjectKey(fileName).includes(ks)) {
-          subject = ks;
-          break;
-        }
-      }
-      if (!subject) {
-        const cleanPage = firstPageText.replace(/\s+/g, "");
-        for (const ks of knownSubjects) {
-          if (cleanPage.includes(ks)) { subject = ks; break; }
-        }
-      }
-      return { subject: subject || fileName.replace(/\.pdf$/i, ""), bookType, year };
+    function closeToolsMenu() {
+      els.toolsMenuBackdrop.classList.add("hidden");
     }
 
     // =========================================================================
-    // IndexedDB 영구 저장소 (GongmuwonCBT_DB)
+    // 정렬 · 연도 필터 · 통계 계산
     // =========================================================================
-    const IDB_NAME = "GongmuwonCBT_DB";
-    const IDB_VERSION = 1;
-    const IDB_STORE = "appState";
-
-    function openGmwDB() {
-      return new Promise((resolve, reject) => {
-        if (!window.indexedDB) { reject(new Error("IndexedDB 미지원")); return; }
-        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
-        req.onupgradeneeded = e => {
-          const db = e.target.result;
-          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-
-    async function saveLibraryToIDB() {
-      try {
-        library.activeExamId = state.examId;
-        library.updatedAt = Date.now();
-        if (state.examId && library.exams[state.examId]) {
-          const cur = library.exams[state.examId];
-          library.exams[state.examId] = {
-            ...cur,
-            id: state.examId,
-            title: state.examTitle,
-            subject: state.subject,
-            bookType: state.bookType,
-            year: state.year,
-            questions: state.questions,
-            userAnswers: state.userAnswers,
-            currentIndex: state.currentIndex,
-            updatedAt: Date.now()
-          };
-        }
-        const db = await openGmwDB();
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction(IDB_STORE, "readwrite");
-          tx.objectStore(IDB_STORE).put(library, "library");
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
+    function getSortedExamList(ignoreYearFilter = false) {
+      let list = Object.values(library.exams || {});
+      if (!ignoreYearFilter && activeYearFilter !== "all") {
+        list = list.filter(ex => {
+          const y = ex.year || extractExamYear(ex.title || "");
+          if (activeYearFilter === "unknown") return !y;
+          return String(y) === activeYearFilter;
         });
-      } catch (err) {
-        console.warn("IndexedDB 저장 경고:", err);
       }
-    }
-
-    async function loadLibraryFromIDB() {
-      try {
-        const db = await openGmwDB();
-        const saved = await new Promise((resolve, reject) => {
-          const tx = db.transaction(IDB_STORE, "readonly");
-          const req = tx.objectStore(IDB_STORE).get("library");
-          req.onsuccess = () => resolve(req.result || null);
-          req.onerror = () => reject(req.error);
-        });
-        if (saved && saved.exams && typeof saved.exams === "object") {
-          Object.values(saved.exams).forEach(ex => {
-            if (!ex.year) ex.year = extractExamYear(ex.title || "");
-            if (!ex.subject) ex.subject = normalizeSubjectKey(ex.title || "");
-          });
-          library = saved;
-          const sorted = getSortedExamList();
-          const targetId = (library.activeExamId && library.exams[library.activeExamId])
-            ? library.activeExamId
-            : (sorted[0]?.id || null);
-          activateExam(targetId, false);
-        }
-      } catch (err) {
-        console.warn("IndexedDB 로드 경고:", err);
-      }
-    }
-
-    // =========================================================================
-    // 정렬 · 연도별 필터 · 성적 계산
-    // =========================================================================
-    function getSortedExamList(rawList = null) {
-      const list = rawList ? [...rawList] : Object.values(library.exams || {});
       return list.sort((a, b) => {
         if (examSortMode === "year_desc") {
-          const ya = a.year || 0;
-          const yb = b.year || 0;
+          const ya = a.year || extractExamYear(a.title || "") || 0;
+          const yb = b.year || extractExamYear(b.title || "") || 0;
           if (ya !== yb) return yb - ya;
-          const sa = SUBJECT_ORDER.indexOf(a.subject);
-          const sb = SUBJECT_ORDER.indexOf(b.subject);
-          if (sa !== sb) return (sa === -1 ? 999 : sa) - (sb === -1 ? 999 : sb);
+          const ia = SUBJECT_ORDER.indexOf(a.subject || "");
+          const ib = SUBJECT_ORDER.indexOf(b.subject || "");
+          if (ia !== ib) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
           return String(a.title || "").localeCompare(String(b.title || ""), "ko", { numeric: true });
         }
         if (examSortMode === "subject") {
-          const sa = SUBJECT_ORDER.indexOf(a.subject);
-          const sb = SUBJECT_ORDER.indexOf(b.subject);
-          if (sa !== sb) return (sa === -1 ? 999 : sa) - (sb === -1 ? 999 : sb);
+          const ia = SUBJECT_ORDER.indexOf(a.subject || "");
+          const ib = SUBJECT_ORDER.indexOf(b.subject || "");
+          if (ia !== ib) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
           return (b.year || 0) - (a.year || 0);
         }
         if (examSortMode === "name") {
@@ -1285,28 +1296,10 @@
           const pa = (a.userAnswers || []).filter(v => v !== null).length / Math.max(1, (a.questions || []).length);
           const pb = (b.userAnswers || []).filter(v => v !== null).length / Math.max(1, (b.questions || []).length);
           if (pa !== pb) return pa - pb;
+          return (b.updatedAt || 0) - (a.updatedAt || 0);
         }
         return (b.updatedAt || 0) - (a.updatedAt || 0);
       });
-    }
-
-    function getAvailableYears() {
-      const set = new Set();
-      let hasUnknown = false;
-      Object.values(library.exams || {}).forEach(ex => {
-        if (ex.year) set.add(ex.year);
-        else hasUnknown = true;
-      });
-      const years = [...set].sort((a, b) => b - a);
-      return { years, hasUnknown };
-    }
-
-    function getExamsForActiveYear() {
-      const all = getSortedExamList();
-      if (activeYearFilter === "all") return all;
-      if (activeYearFilter === "unknown") return all.filter(ex => !ex.year);
-      const yNum = parseInt(activeYearFilter, 10);
-      return all.filter(ex => ex.year === yNum);
     }
 
     function getStats() {
@@ -1324,19 +1317,13 @@
       return { correct, wrong, solved, total, score100 };
     }
 
-    function getGradeInfo(score) {
-      if (score >= 85) return { label: "고득점 합격권", cls: "bg-emerald-100 text-emerald-800" };
-      if (score >= 70) return { label: "안정권", cls: "bg-sky-100 text-sky-800" };
-      if (score >= 40) return { label: "과락 면제 (보완 필요)", cls: "bg-amber-100 text-amber-900" };
-      return { label: "과락 주의 (40점 미만)", cls: "bg-rose-100 text-rose-800" };
-    }
-
     function getFilteredIndices() {
       if (!state.examId || state.questions.length === 0) return [];
       if (state.activeFilter === "wrong_only" && !isExamMode()) {
         const out = [];
-        state.questions.forEach((q, i) => {
-          if (state.userAnswers[i] !== null && state.userAnswers[i] !== q.answer) out.push(i);
+        state.questions.forEach((q, idx) => {
+          const p = state.userAnswers[idx];
+          if (p !== null && p !== q.answer) out.push(idx);
         });
         return out.length > 0 ? out : state.questions.map((_, i) => i);
       }
@@ -1344,21 +1331,65 @@
     }
 
     // =========================================================================
-    // UI 렌더링 (드롭다운 · 연도 탭 · 과목 슬라이더 · OMR · 문제 · 결과)
+    // UI 렌더링: 연도 버튼 탭 · 과목 빠른 전환 · OMR · 문제 · 결과
     // =========================================================================
-    function formatExamOptionLabel(exam) {
-      const solved = (exam.userAnswers || []).filter(v => v !== null).length;
-      const total = (exam.questions || []).length;
-      const title = String(exam.title || "");
-      const hasYearInTitle = exam.year && (title.includes(String(exam.year)) || title.includes(formatShortYear(exam.year)));
-      const prefix = exam.year && !hasYearInTitle ? `[${formatShortYear(exam.year)}] ` : "";
-      return `${prefix}${title} (${solved}/${total})`;
+    function renderYearFilterTabs() {
+      const allExams = Object.values(library.exams || {});
+      if (allExams.length === 0) {
+        els.yearTabsWrap.classList.add("hidden");
+        els.yearFilterTabs.innerHTML = "";
+        return;
+      }
+
+      const yearCounts = new Map();
+      let unknownCount = 0;
+      allExams.forEach(ex => {
+        const y = ex.year || extractExamYear(ex.title || "");
+        if (y) yearCounts.set(String(y), (yearCounts.get(String(y)) || 0) + 1);
+        else unknownCount++;
+      });
+
+      const yearsDesc = [...yearCounts.keys()].sort((a, b) => Number(b) - Number(a));
+      if (activeYearFilter !== "all" && activeYearFilter !== "unknown" && !yearCounts.has(activeYearFilter)) {
+        activeYearFilter = "all";
+      }
+      if (activeYearFilter === "unknown" && unknownCount === 0) {
+        activeYearFilter = "all";
+      }
+
+      els.yearTabsWrap.classList.remove("hidden");
+      els.yearFilterTabs.innerHTML = "";
+
+      const addYearBtn = (key, label) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const active = activeYearFilter === key;
+        btn.className = active
+          ? "shrink-0 px-3 py-1 rounded-full text-xs font-extrabold bg-sky-600 text-white shadow-2xs transition"
+          : "shrink-0 px-3 py-1 rounded-full text-xs font-semibold bg-white hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-200 transition";
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          activeYearFilter = key;
+          renderYearFilterTabs();
+          renderExamSwitcher();
+          renderSubjectFilterTabs();
+          const filtered = getSortedExamList(false);
+          if (filtered.length > 0 && !filtered.some(e => e.id === state.examId)) {
+            activateExam(filtered[0].id, true);
+          }
+        });
+        els.yearFilterTabs.appendChild(btn);
+      };
+
+      addYearBtn("all", `전체 (${allExams.length})`);
+      yearsDesc.forEach(y => addYearBtn(y, `${String(y).slice(-2)}년 (${yearCounts.get(y)})`));
+      if (unknownCount > 0) addYearBtn("unknown", `연도 미지정 (${unknownCount})`);
     }
 
     function renderExamSwitcher() {
       els.examSwitcher.innerHTML = "";
       if (els.examSortSelect) els.examSortSelect.value = examSortMode;
-      const list = getExamsForActiveYear();
+      const list = getSortedExamList(false);
       if (list.length === 0) {
         const opt = document.createElement("option");
         opt.value = "";
@@ -1370,11 +1401,15 @@
         return;
       }
       els.examSwitcher.disabled = false;
-      list.forEach(exam => {
+      list.forEach(ex => {
         const opt = document.createElement("option");
-        opt.value = exam.id;
-        opt.textContent = formatExamOptionLabel(exam);
-        if (exam.id === state.examId) opt.selected = true;
+        opt.value = ex.id;
+        const solved = (ex.userAnswers || []).filter(v => v !== null).length;
+        const y = ex.year || extractExamYear(ex.title || "");
+        const hasYearInTitle = y && (ex.title.includes(String(y)) || ex.title.includes(`${String(y).slice(-2)}년`));
+        const yPrefix = (y && !hasYearInTitle) ? `[${String(y).slice(-2)}년] ` : "";
+        opt.textContent = `${yPrefix}${ex.title} (${solved}/${ex.questions.length})`;
+        if (ex.id === state.examId) opt.selected = true;
         els.examSwitcher.appendChild(opt);
       });
       const hasActive = Boolean(state.examId && library.exams[state.examId]);
@@ -1393,17 +1428,17 @@
       if (exam && state.activeFilter === "wrong_only") state.activeFilter = "all";
     }
 
-    function setSolveMode(mode) {
-      if (solveMode === mode) return;
-      solveMode = mode;
+    function setSolveMode(newMode) {
+      if (solveMode === newMode) return;
+      solveMode = newMode;
       try { localStorage.setItem(SOLVE_MODE_STORAGE_KEY, solveMode); } catch (_) {}
       updateSolveModeUI();
       renderSubjectFilterTabs();
       renderQuestion();
       showToast(
         isExamMode()
-          ? "실전모드로 전환되었습니다. 정답과 점수는 결과 화면에서 일괄 채점됩니다."
-          : "연습모드로 전환되었습니다. 보기 선택 즉시 채점과 해설을 확인할 수 있습니다.",
+          ? "실전모드로 전환되었습니다. 정답과 점수는 결과 화면에서 일괄 공개됩니다."
+          : "연습모드로 전환되었습니다. 선택 즉시 정답과 해설이 표시됩니다.",
         "info"
       );
     }
@@ -1415,86 +1450,32 @@
       els.filterScrollRightBtn.classList.toggle("hidden", el.scrollLeft + el.clientWidth >= el.scrollWidth - 4);
     }
 
-    function renderYearFilterTabs() {
-      const allExams = Object.values(library.exams || {});
-      const { years, hasUnknown } = getAvailableYears();
-      if (allExams.length === 0 || (years.length === 0 && !hasUnknown)) {
-        els.yearTabsWrap.classList.add("hidden");
-        els.yearFilterTabs.innerHTML = "";
-        return;
-      }
-      // 선택된 연도가 삭제 등으로 사라졌으면 전체로 복귀
-      if (activeYearFilter !== "all" && activeYearFilter !== "unknown" && !years.includes(parseInt(activeYearFilter, 10))) {
-        activeYearFilter = "all";
-      }
-      if (activeYearFilter === "unknown" && !hasUnknown) activeYearFilter = "all";
-
-      els.yearTabsWrap.classList.remove("hidden");
-      els.yearFilterTabs.innerHTML = "";
-
-      const tabs = [{ key: "all", label: `전체 (${allExams.length})` }];
-      years.forEach(y => {
-        const cnt = allExams.filter(ex => ex.year === y).length;
-        tabs.push({ key: String(y), label: `${formatShortYear(y)} (${cnt})` });
-      });
-      if (hasUnknown) {
-        const cnt = allExams.filter(ex => !ex.year).length;
-        tabs.push({ key: "unknown", label: `기타 (${cnt})` });
-      }
-
-      tabs.forEach(t => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        const active = activeYearFilter === t.key;
-        btn.className = active
-          ? "shrink-0 px-3 py-1 rounded-full text-[11px] font-extrabold bg-sky-600 text-white shadow-2xs transition"
-          : "shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold bg-white hover:bg-sky-50 text-slate-600 hover:text-sky-700 border border-slate-200 transition";
-        btn.textContent = t.label;
-        btn.addEventListener("click", () => {
-          activeYearFilter = t.key;
-          const visible = getExamsForActiveYear();
-          renderYearFilterTabs();
-          renderExamSwitcher();
-          renderSubjectFilterTabs();
-          if (visible.length > 0 && !visible.some(ex => ex.id === state.examId)) {
-            activateExam(visible[0].id, true);
-          }
-        });
-        els.yearFilterTabs.appendChild(btn);
-      });
-    }
-
     function renderSubjectFilterTabs() {
-      renderYearFilterTabs();
-      const visibleExams = getExamsForActiveYear();
+      const list = getSortedExamList(false);
       els.subjectFilterTabs.innerHTML = "";
-
-      if (visibleExams.length === 0) {
-        els.subjectFilterTabs.innerHTML = `<span class="text-xs text-slate-400 px-1">문제 PDF를 업로드하면 연도별 과목 탭이 표시됩니다</span>`;
+      if (list.length === 0) {
+        els.subjectFilterTabs.innerHTML = `<span class="text-xs text-slate-400 px-1">문제 PDF를 올리면 과목 빠른 전환 탭이 표시됩니다</span>`;
         requestAnimationFrame(updateFilterScrollButtons);
         return;
       }
 
-      // 과목 빠른 전환 버튼들
-      visibleExams.forEach(ex => {
+      list.forEach(ex => {
         const btn = document.createElement("button");
         btn.type = "button";
-        const active = ex.id === state.examId && state.activeFilter === "all";
-        const solved = (ex.userAnswers || []).filter(v => v !== null).length;
-        const total = (ex.questions || []).length;
-        const labelBase = activeYearFilter === "all" && ex.year
-          ? `${formatShortYear(ex.year)} ${ex.subject || ex.title}`
-          : `${ex.subject || ex.title}`;
-
-        btn.className = active
+        const isCurrent = ex.id === state.examId && state.activeFilter === "all";
+        const y = ex.year || extractExamYear(ex.title || "");
+        const baseLabel = ex.subject || ex.title;
+        const label = (activeYearFilter === "all" && y)
+          ? `${String(y).slice(-2)} ${baseLabel}`
+          : baseLabel;
+        btn.className = isCurrent
           ? "shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-2xs transition"
-          : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 transition";
-        btn.textContent = `${labelBase} (${solved}/${total})`;
+          : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-200 transition";
+        btn.textContent = label;
         btn.addEventListener("click", () => {
-          if (ex.id !== state.examId) {
-            activateExam(ex.id, true);
-          } else {
-            state.activeFilter = "all";
+          state.activeFilter = "all";
+          if (ex.id !== state.examId) activateExam(ex.id, true);
+          else {
             els.resultContainer.classList.add("hidden");
             els.quizContainer.classList.remove("hidden");
             els.mobileBottomBar.classList.remove("hidden");
@@ -1505,41 +1486,37 @@
         els.subjectFilterTabs.appendChild(btn);
       });
 
-      // 연습모드일 때 오답만 필터 버튼 추가
       if (state.examId && !isExamMode()) {
         const { wrong } = getStats();
-        const wBtn = document.createElement("button");
-        wBtn.type = "button";
+        const wrongBtn = document.createElement("button");
+        wrongBtn.type = "button";
         const active = state.activeFilter === "wrong_only";
-        wBtn.className = active
+        wrongBtn.className = active
           ? "shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-rose-600 text-white shadow-2xs transition"
           : "shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition";
-        wBtn.textContent = `❌ 오답만 (${wrong})`;
-        wBtn.addEventListener("click", () => {
+        wrongBtn.textContent = `❌ 현재 과목 오답만 (${wrong})`;
+        wrongBtn.addEventListener("click", () => {
           if (wrong === 0) { showToast("현재 과목에 오답 문항이 없습니다.", "info"); return; }
           state.activeFilter = active ? "all" : "wrong_only";
-          const indices = getFilteredIndices();
-          if (!indices.includes(state.currentIndex)) state.currentIndex = indices[0] || 0;
+          const idxs = getFilteredIndices();
+          if (!idxs.includes(state.currentIndex)) state.currentIndex = idxs[0] || 0;
           els.resultContainer.classList.add("hidden");
           els.quizContainer.classList.remove("hidden");
           els.mobileBottomBar.classList.remove("hidden");
           renderSubjectFilterTabs();
           renderQuestion();
         });
-        els.subjectFilterTabs.appendChild(wBtn);
+        els.subjectFilterTabs.appendChild(wrongBtn);
       }
 
       requestAnimationFrame(updateFilterScrollButtons);
     }
 
     function renderOMR() {
-      if (!state.examId || state.questions.length === 0) {
-        els.omrGrid.innerHTML = "";
-        return;
-      }
+      if (!state.examId || state.questions.length === 0) { els.omrGrid.innerHTML = ""; return; }
       const examMode = isExamMode();
       els.omrLegend.innerHTML = examMode
-        ? `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block"></span>선택됨</span>
+        ? `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>선택됨</span>
            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-slate-200 inline-block"></span>미풀이</span>`
         : `<span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>정답</span>
            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>오답</span>
@@ -1547,14 +1524,14 @@
 
       els.omrGrid.innerHTML = "";
       const filteredSet = new Set(getFilteredIndices());
-
       state.questions.forEach((q, idx) => {
         const picked = state.userAnswers[idx];
         const isCurrent = idx === state.currentIndex;
         let style = "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200";
         if (picked !== null) {
-          if (examMode) style = "bg-emerald-600 text-white border-emerald-700";
-          else style = picked === q.answer ? "bg-emerald-500 text-white border-emerald-600" : "bg-rose-500 text-white border-rose-600";
+          style = examMode
+            ? "bg-emerald-600 text-white border-emerald-700"
+            : (picked === q.answer ? "bg-emerald-500 text-white border-emerald-600" : "bg-rose-500 text-white border-rose-600");
         }
         if (isCurrent) style += " ring-2 ring-emerald-600 ring-offset-1";
         if (!filteredSet.has(idx)) style += " opacity-35";
@@ -1562,17 +1539,8 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `py-2 rounded-lg text-xs font-bold border transition ${style}`;
-        btn.textContent = String(q.num);
-        btn.addEventListener("click", () => {
-          if (!filteredSet.has(idx)) state.activeFilter = "all";
-          state.currentIndex = idx;
-          els.resultContainer.classList.add("hidden");
-          els.quizContainer.classList.remove("hidden");
-          els.mobileBottomBar.classList.remove("hidden");
-          renderSubjectFilterTabs();
-          renderQuestion();
-          saveLibraryToIDB();
-        });
+        btn.textContent = `${q.num}`;
+        btn.addEventListener("click", () => jumpToQuestion(idx));
         els.omrGrid.appendChild(btn);
       });
     }
@@ -1593,6 +1561,7 @@
         els.resultContainer.classList.add("hidden");
         els.quizContainer.classList.remove("hidden");
         els.mobileBottomBar.classList.remove("hidden");
+        renderYearFilterTabs();
         renderExamSwitcher();
         renderSubjectFilterTabs();
         renderQuestion();
@@ -1603,27 +1572,24 @@
       if (!Array.isArray(target.userAnswers) || target.userAnswers.length !== target.questions.length) {
         target.userAnswers = new Array(target.questions.length).fill(null);
       }
+      if (!target.year) target.year = extractExamYear(target.title || "");
 
       state.examId = target.id;
       state.examTitle = target.title;
-      state.subject = target.subject || normalizeSubjectKey(target.title);
+      state.subject = target.subject || "";
       state.bookType = target.bookType || "";
-      state.year = target.year || extractExamYear(target.title || "");
+      state.year = target.year || null;
       state.questions = target.questions;
       state.userAnswers = target.userAnswers;
       state.currentIndex = Math.min(Math.max(0, target.currentIndex || 0), Math.max(0, target.questions.length - 1));
       state.activeFilter = "all";
       state.reviewFilter = "all";
 
-      // 현재 활성 연도 필터와 다른 시험을 선택했으면 해당 연도 탭으로 자동 맞춤
-      if (activeYearFilter !== "all") {
-        const expectedKey = state.year ? String(state.year) : "unknown";
-        if (activeYearFilter !== expectedKey) activeYearFilter = expectedKey;
-      }
-
       els.resultContainer.classList.add("hidden");
       els.quizContainer.classList.remove("hidden");
       els.mobileBottomBar.classList.remove("hidden");
+
+      renderYearFilterTabs();
       renderExamSwitcher();
       renderSubjectFilterTabs();
       renderQuestion();
@@ -1651,20 +1617,20 @@
         els.headerAiExplainBtn.classList.add("hidden");
         els.sharedInstructionBox.classList.add("hidden");
         els.sharedPassageBox.classList.add("hidden");
-        els.questionHintLabel.textContent = "국어 · 영어 · 전자공학개론 · 통신이론 PDF를 여러 개 한꺼번에 올릴 수 있습니다.";
+        els.questionHintLabel.textContent = "상단 [문제 PDF] 버튼으로 여러 과목을 한 번에 올릴 수 있습니다.";
         els.questionImageStage.innerHTML = `
           <div class="text-center py-10 px-4 max-w-md space-y-4">
             <div class="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center text-2xl font-bold">📘</div>
             <div class="space-y-1.5">
-              <div class="text-base font-extrabold text-slate-900">불러온 9급 공무원 시험이 없습니다</div>
+              <div class="text-base font-extrabold text-slate-900">불러온 9급 공무원 시험지가 없습니다</div>
               <p class="text-xs sm:text-sm text-slate-500 leading-relaxed">
-                국어·영어·전자공학개론·통신이론 PDF를 여러 개 한 번에 올리고,<br />
-                [도구 → 공식 정답표 PDF 불러오기]로 과목별 정답을 자동 매칭해 보세요.
+                국어 · 영어 · 전자공학개론 · 통신이론 PDF를 여러 개 동시에 선택해 업로드한 뒤,<br />
+                [도구 → 공식 정답표 PDF 불러오기]로 과목별 정답을 한 번에 매칭하세요.
               </p>
             </div>
             <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
               <label for="pdf-upload" class="cursor-pointer inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition">
-                <span>문제 PDF 불러오기</span>
+                <span>문제지 PDF 불러오기 (다중 선택)</span>
               </label>
               <button type="button" onclick="openSyncModal()" class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold bg-white hover:bg-sky-50 text-sky-700 border border-sky-200 transition">
                 <span>☁️ 클라우드 복원</span>
@@ -1681,13 +1647,12 @@
         els.mobilePrevBtn.disabled = true;
         els.mobileNextBtn.disabled = true;
         els.mobileOmrLabel.textContent = "목록 (0/0)";
-        renderExamSwitcher();
         return;
       }
 
       const indices = getFilteredIndices();
       if (!indices.includes(state.currentIndex)) state.currentIndex = indices[0];
-      const pos = indices.indexOf(state.currentIndex);
+      const posInFilter = indices.indexOf(state.currentIndex);
       const q = state.questions[state.currentIndex];
       const total = state.questions.length;
       const picked = state.userAnswers[state.currentIndex];
@@ -1696,25 +1661,17 @@
       const { solved, score100 } = getStats();
 
       els.examTitle.textContent = state.examTitle;
-      els.examSubtitle.textContent = `${state.year ? state.year + "년 · " : ""}${state.subject || "9급"} · ${total}문항 (문항당 5점) · ${examMode ? "실전모드" : "연습모드"}`;
+      els.examSubtitle.textContent = `${state.year ? state.year + "년 · " : ""}${state.subject || "9급"} · 총 ${total}문항 · ${examMode ? "실전모드" : "연습모드"}`;
 
       els.questionBadge.textContent = state.activeFilter === "all"
         ? `${q.num}번 / ${total}`
-        : `${q.num}번 (오답 ${pos + 1}/${indices.length})`;
-      if (state.year) {
-        els.questionYearBadge.classList.remove("hidden");
-        els.questionYearBadge.textContent = `${state.year}년`;
-      } else {
-        els.questionYearBadge.classList.add("hidden");
-      }
-      els.questionSubjectBadge.classList.remove("hidden");
-      els.questionSubjectBadge.textContent = state.subject || "과목";
-      if (state.bookType) {
-        els.questionBooktypeBadge.classList.remove("hidden");
-        els.questionBooktypeBadge.textContent = `${state.bookType}책형`;
-      } else {
-        els.questionBooktypeBadge.classList.add("hidden");
-      }
+        : `${q.num}번 (오답 ${posInFilter + 1}/${indices.length})`;
+      els.questionYearBadge.classList.toggle("hidden", !state.year);
+      if (state.year) els.questionYearBadge.textContent = `${state.year}년`;
+      els.questionSubjectBadge.classList.toggle("hidden", !state.subject);
+      if (state.subject) els.questionSubjectBadge.textContent = state.subject;
+      els.questionBooktypeBadge.classList.toggle("hidden", !state.bookType);
+      if (state.bookType) els.questionBooktypeBadge.textContent = `${state.bookType}책형`;
       els.solveModeBadge.classList.toggle("hidden", !examMode);
 
       els.solvedCount.textContent = String(solved);
@@ -1730,7 +1687,7 @@
         ? "실전모드 진행 중 — 정답과 점수는 [시험 종료 · 채점] 또는 [결과]에서 확인됩니다."
         : "아래 ①~④ 번호를 눌러 답을 선택하세요. (키보드 1~4 지원)";
 
-      // 공통 지시문 1줄 배너 ([1~5] 밑줄 친 부분에... 등 공통 문제 전용)
+      // 공통 지시문 1줄 배너 ([1~5] 밑줄 친 부분에... 등)
       if (q.sharedInstructionText) {
         els.sharedInstructionBox.classList.remove("hidden");
         els.sharedInstructionBox.textContent = q.sharedInstructionText;
@@ -1738,8 +1695,8 @@
         els.sharedInstructionBox.classList.add("hidden");
       }
 
-      // 공통 지문 박스 ([6~7] 다음 글을 읽고 물음에 답하시오. 등 후속 문항에 표시)
-      if (q.sharedPassageUrl && !q.passageIntegrated) {
+      // 공통 지문 박스 (다음 글을 읽고 물음에 답하시오. 후속 문항 전용)
+      if (q.sharedPassageUrl) {
         els.sharedPassageBox.classList.remove("hidden");
         els.sharedPassageTitle.textContent = `📖 ${q.sharedPassageLabel || "공통 지문"}`;
         els.sharedPassageBody.innerHTML = `<img src="${q.sharedPassageUrl}" alt="공통 지문" class="max-w-full rounded-xl bg-white border border-amber-200 shadow-2xs" />`;
@@ -1753,12 +1710,18 @@
       const cropUrls = Array.isArray(q.fullQuestionCropUrls) && q.fullQuestionCropUrls.length > 0
         ? q.fullQuestionCropUrls
         : (q.fullQuestionCropUrl ? [q.fullQuestionCropUrl] : []);
+
       if (cropUrls.length > 0) {
-        els.questionImageStage.innerHTML = cropUrls.map((url, i) => `
-          <img src="${url}" alt="${q.num}번 문제" class="max-w-full w-auto h-auto rounded-xl bg-white border border-slate-200 shadow-2xs ${i > 0 ? "mt-2" : ""}" />
+        els.questionImageStage.innerHTML = cropUrls.map((url, idx) => `
+          <img src="${url}" alt="${q.num}번 문제" class="max-w-full w-auto h-auto rounded-xl bg-white border border-slate-200 shadow-2xs ${idx > 0 ? "mt-2" : ""}" />
         `).join("");
       } else {
-        els.questionImageStage.innerHTML = `<div class="text-xs text-slate-500 py-8">${q.num}번 문항 이미지를 찾을 수 없습니다.</div>`;
+        els.questionImageStage.innerHTML = `
+          <div class="text-center py-8 px-4 space-y-1.5">
+            <div class="text-sm font-bold text-slate-700">${q.num}번 문항 이미지가 없습니다.</div>
+            <p class="text-xs text-slate-500">초경량 Gist 백업에서 복원된 경우, 원본 PDF를 다시 올리면 이미지가 표시됩니다.</p>
+          </div>
+        `;
       }
 
       // 4지선다 버튼 렌더링
@@ -1792,13 +1755,14 @@
             cls += "bg-white border-slate-200 text-slate-500 hover:border-emerald-400";
           }
         }
+
         btn.className = cls;
         btn.innerHTML = `<span>${CIRCLED_NUMS[optNum - 1]}</span>${subLabel}`;
         btn.addEventListener("click", () => handleSelectOption(optNum));
         els.optionsList.appendChild(btn);
       }
 
-      // 즉시 채점 피드백 (연습모드)
+      // 즉시 채점 피드백
       if (isAnswered && !examMode) {
         const isCorrect = picked === q.answer;
         els.feedbackBox.classList.remove("hidden");
@@ -1807,7 +1771,7 @@
           els.feedbackIcon.className = "w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 font-bold text-white bg-emerald-600";
           els.feedbackIcon.textContent = "✓";
           els.feedbackTitle.className = "font-bold text-base text-emerald-900";
-          els.feedbackTitle.textContent = `정답입니다! (${CIRCLED_NUMS[q.answer - 1]} · +5점)`;
+          els.feedbackTitle.textContent = `정답입니다! (${CIRCLED_NUMS[q.answer - 1]})`;
         } else {
           els.feedbackBox.className = "mt-5 rounded-2xl p-4 sm:p-5 border animate-fade-in bg-rose-50/70 border-rose-200";
           els.feedbackIcon.className = "w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 font-bold text-white bg-rose-600";
@@ -1815,7 +1779,9 @@
           els.feedbackTitle.className = "font-bold text-base text-rose-900";
           els.feedbackTitle.textContent = `오답입니다. 정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.`;
         }
-        els.feedbackExplanation.textContent = q.explanation || (q.answerMatched ? `정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.` : "아직 공식 정답표가 적용되지 않았습니다. [도구 → 공식 정답표 PDF 불러오기]로 정답을 반영해 주세요.");
+        els.feedbackExplanation.textContent = q.answerMatched
+          ? (q.explanation || `공식 정답표 기준 정답은 ${CIRCLED_NUMS[q.answer - 1]}번입니다.`)
+          : "아직 정답표가 매칭되지 않았습니다. [도구 → 공식 정답표 PDF 불러오기]로 정답을 적용해 주세요.";
       } else {
         els.feedbackBox.classList.add("hidden");
       }
@@ -1826,12 +1792,13 @@
       if (examMode) els.aiExplanationCard.classList.add("hidden");
       else renderAiExplanationBox(q, state.currentIndex);
 
-      const isFirst = pos <= 0;
-      const isLast = pos >= indices.length - 1;
+      const isFirst = posInFilter <= 0;
+      const isLast = posInFilter >= indices.length - 1;
       els.prevBtn.disabled = isFirst;
       els.mobilePrevBtn.disabled = isFirst;
       els.nextBtn.disabled = false;
       els.mobileNextBtn.disabled = false;
+
       const nextLabel = isLast ? (examMode ? "시험 종료 · 채점" : "결과 보기") : "다음 문제";
       els.nextBtnText.textContent = nextLabel;
       els.mobileNextBtnText.textContent = nextLabel;
@@ -1906,18 +1873,19 @@
       await saveLibraryToIDB();
       triggerAutoSyncDebounced();
       window.scrollTo({ top: 0, behavior: "smooth" });
-      showToast("현재 과목의 풀이 기록이 초기화되었습니다.", "success");
+      showToast("현재 과목의 풀이 기록을 초기화했습니다.", "success");
     }
 
     async function resetWrongAnswers() {
       if (!state.examId) return;
-      const wrongIndices = [];
-      state.questions.forEach((q, i) => {
-        if (state.userAnswers[i] !== null && state.userAnswers[i] !== q.answer) wrongIndices.push(i);
+      const wrongIdxs = [];
+      state.questions.forEach((q, idx) => {
+        const p = state.userAnswers[idx];
+        if (p !== null && p !== q.answer) wrongIdxs.push(idx);
       });
-      if (!wrongIndices.length) { showToast("초기화할 오답 문항이 없습니다.", "info"); return; }
-      wrongIndices.forEach(i => { state.userAnswers[i] = null; });
-      state.currentIndex = wrongIndices[0];
+      if (!wrongIdxs.length) { showToast("초기화할 오답 문항이 없습니다.", "info"); return; }
+      wrongIdxs.forEach(idx => { state.userAnswers[idx] = null; });
+      state.currentIndex = wrongIdxs[0];
       state.activeFilter = "all";
       els.resultContainer.classList.add("hidden");
       els.quizContainer.classList.remove("hidden");
@@ -1927,7 +1895,7 @@
       await saveLibraryToIDB();
       triggerAutoSyncDebounced();
       window.scrollTo({ top: 0, behavior: "smooth" });
-      showToast(`오답 ${wrongIndices.length}문항을 초기화했습니다.`, "success");
+      showToast(`오답 ${wrongIdxs.length}문항을 초기화했습니다.`, "success");
     }
 
     function jumpToQuestion(idx) {
@@ -1945,7 +1913,7 @@
 
     function renderResults() {
       if (!state.examId || state.questions.length === 0) {
-        showToast("불러온 시험이 없습니다.", "info");
+        showToast("불러온 시험지가 없습니다.", "info");
         return;
       }
       els.quizContainer.classList.add("hidden");
@@ -1953,9 +1921,13 @@
       els.resultContainer.classList.remove("hidden");
 
       const { correct, wrong, solved, total, score100 } = getStats();
-      const g = getGradeInfo(score100);
-      els.resultBadge.className = `inline-flex items-center px-3.5 py-1 rounded-full text-xs font-bold mb-3 ${g.cls}`;
-      els.resultBadge.textContent = `${g.label} · ${score100}점`;
+      const badgeClass = score100 >= 80
+        ? "bg-emerald-100 text-emerald-800"
+        : (score100 >= 40 ? "bg-amber-100 text-amber-900" : "bg-rose-100 text-rose-800");
+      const badgeLabel = score100 >= 80 ? "고득점 (80점 이상)" : (score100 >= 40 ? "과락 면제 (40점 이상)" : "과락 주의 (40점 미만)");
+
+      els.resultBadge.className = `inline-flex items-center px-3.5 py-1 rounded-full text-xs font-bold mb-3 ${badgeClass}`;
+      els.resultBadge.textContent = badgeLabel;
       els.resultExamName.textContent = `${state.examTitle} · 풀이 ${solved}/${total}문항`;
       els.finalScore.textContent = `${score100}점`;
       els.finalCorrect.textContent = `${correct}개`;
@@ -1966,12 +1938,14 @@
         const picked = state.userAnswers[idx];
         let style = "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200";
         if (picked !== null) {
-          style = picked === q.answer ? "bg-emerald-500 text-white border-emerald-600" : "bg-rose-500 text-white border-rose-600";
+          style = picked === q.answer
+            ? "bg-emerald-500 text-white border-emerald-600"
+            : "bg-rose-500 text-white border-rose-600";
         }
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `py-2 rounded-lg text-xs font-bold border transition ${style}`;
-        btn.textContent = String(q.num);
+        btn.textContent = `${q.num}`;
         btn.addEventListener("click", () => jumpToQuestion(idx));
         els.resultOmrGrid.appendChild(btn);
       });
@@ -1997,21 +1971,20 @@
         const statusLabel = picked === null ? "미풀이" : (isCorrect ? "정답" : "오답");
         const badgeCls = picked === null ? "bg-slate-200 text-slate-700" : (isCorrect ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800");
         const hasAi = Boolean(q.aiExplanation && q.aiExplanation.trim());
-        const cropUrl = q.fullQuestionCropUrl || (Array.isArray(q.fullQuestionCropUrls) ? q.fullQuestionCropUrls[0] : "");
 
         card.innerHTML = `
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <span class="text-xs font-bold px-2.5 py-0.5 rounded-md ${badgeCls}">${q.num}번 · ${statusLabel}</span>
             <div class="flex items-center gap-1.5">
-              <button type="button" data-ai-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200">${hasAi ? "🔄 AI 재생성" : "✨ AI 해설"}</button>
-              <button type="button" data-jump-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200">문항 이동</button>
+              <button type="button" data-ai-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition">${hasAi ? "🔄 AI 재생성" : "✨ AI 해설"}</button>
+              <button type="button" data-jump-idx="${idx}" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition">문항 이동</button>
             </div>
           </div>
-          <div class="text-xs sm:text-sm flex flex-wrap gap-x-4 gap-y-1 mb-2">
+          <div class="text-xs sm:text-sm flex flex-wrap gap-x-4 gap-y-1 mb-2.5">
             <span class="${isCorrect ? "text-emerald-700" : "text-rose-700"} font-semibold">• 내 선택: ${picked ? CIRCLED_NUMS[picked - 1] : "미응답"}</span>
             <span class="text-emerald-700 font-bold">• 정답: ${CIRCLED_NUMS[q.answer - 1]}</span>
           </div>
-          ${cropUrl ? `<details class="mb-2"><summary class="cursor-pointer text-xs font-semibold text-emerald-700 hover:underline">문제 이미지 펼쳐보기</summary><img src="${cropUrl}" alt="${q.num}번" class="mt-2 max-w-full rounded-lg border border-slate-200 bg-white" /></details>` : ""}
+          ${q.fullQuestionCropUrl ? `<details class="mb-2.5"><summary class="cursor-pointer text-xs font-semibold text-emerald-700 hover:underline">문제 이미지 펼쳐보기</summary><img src="${q.fullQuestionCropUrl}" alt="${q.num}번 문제" class="mt-2 max-w-full rounded-lg border border-slate-200 bg-white" /></details>` : ""}
           ${hasAi ? `<div class="mt-2 p-3.5 rounded-xl bg-violet-50/70 border border-violet-200"><div class="text-xs font-bold text-violet-900 mb-1.5">✨ AI 상세 해설</div><div class="ai-markdown text-xs sm:text-sm text-slate-800">${renderSafeMarkdown(q.aiExplanation)}</div></div>` : ""}
         `;
         card.querySelector("[data-jump-idx]").addEventListener("click", () => jumpToQuestion(idx));
@@ -2028,15 +2001,10 @@
     }
 
     // =========================================================================
-    // 9급 공무원 20문항 2단 PDF 파서 (22~26년 양식 통합 + 공통 지문/지시문 분리)
+    // 9급 공무원 20문항 PDF 파서 (22년 '문 1.' + 23~26년 '1.' + 공통 지문/지시문 분리 + 하단 99.2%)
     // =========================================================================
-    function trimCanvasWhitespace(sourceCanvas, sx, sy, sw, sh, pad = 10, maxOutWidth = 980) {
-      sx = Math.max(0, Math.floor(sx));
-      sy = Math.max(0, Math.floor(sy));
-      sw = Math.min(sourceCanvas.width - sx, Math.floor(sw));
-      sh = Math.min(sourceCanvas.height - sy, Math.floor(sh));
+    function trimCanvasWhitespace(sourceCanvas, sx, sy, sw, sh, pad = 12, maxOutWidth = 960) {
       if (sw <= 10 || sh <= 10) return null;
-
       const ctx = sourceCanvas.getContext("2d");
       const imgData = ctx.getImageData(sx, sy, sw, sh).data;
       let minX = sw, maxX = -1, minY = sh, maxY = -1;
@@ -2057,6 +2025,7 @@
       const cy = Math.max(0, sy + minY - pad);
       const cw = Math.min(sourceCanvas.width - cx, (maxX - minX) + pad * 2);
       const ch = Math.min(sourceCanvas.height - cy, (maxY - minY) + pad * 2);
+
       const scaleDown = cw > maxOutWidth ? maxOutWidth / cw : 1;
       const outW = Math.max(10, Math.round(cw * scaleDown));
       const outH = Math.max(10, Math.round(ch * scaleDown));
@@ -2071,22 +2040,18 @@
       return out.toDataURL("image/jpeg", 0.84);
     }
 
-    function findWhitespaceBands20(canvas, sx, sw, topY, bottomY) {
-      sx = Math.max(0, Math.floor(sx));
-      sw = Math.min(canvas.width - sx, Math.floor(sw));
-      topY = Math.max(0, Math.floor(topY));
-      bottomY = Math.min(canvas.height, Math.floor(bottomY));
+    function findWhitespaceBands(canvas, sx, sw, topY, bottomY) {
+      const ctx = canvas.getContext("2d");
       const sh = bottomY - topY;
-      if (sw <= 10 || sh <= 20) return [];
-      const data = canvas.getContext("2d").getImageData(sx, topY, sw, sh).data;
+      if (sh <= 20) return [];
+      const data = ctx.getImageData(sx, topY, sw, sh).data;
       const isBlank = new Uint8Array(sh);
       for (let y = 0; y < sh; y++) {
         let dark = 0;
         for (let x = 0; x < sw; x += 3) {
           const idx = (y * sw + x) * 4;
           if (data[idx] < 225 || data[idx + 1] < 225 || data[idx + 2] < 225) {
-            dark++;
-            if (dark > 2) break;
+            if (++dark > 2) break;
           }
         }
         if (dark <= 2) isBlank[y] = 1;
@@ -2097,18 +2062,18 @@
         if (isBlank[y] && !inBand) { inBand = true; start = y; }
         else if ((!isBlank[y] || y === sh - 1) && inBand) {
           inBand = false;
-          const end = y;
-          if (end - start >= 6) {
-            bands.push({ yStart: topY + start, yEnd: topY + end, mid: topY + Math.floor((start + end) / 2), height: end - start });
-          }
+          const h = y - start;
+          if (h >= 8) bands.push({ yStart: topY + start, yEnd: topY + y, mid: topY + Math.floor((start + y) / 2), height: h });
         }
       }
       return bands;
     }
 
-    function snapYToWhitespaceMid(bands, targetY, minY, maxY) {
-      const hit = bands.find(b => b.yStart <= targetY + 12 && b.yEnd >= targetY - 26 && b.mid >= minY && b.mid <= maxY);
-      return hit ? hit.mid : Math.max(minY, Math.min(maxY, targetY));
+    function snapYToAboveWhitespace(bands, rawY, colTop, maxSearchUp = 36) {
+      const cand = bands
+        .filter(b => b.yEnd >= rawY - maxSearchUp && b.yStart <= rawY + 6)
+        .sort((a, b) => b.yEnd - a.yEnd)[0];
+      return cand ? Math.max(colTop, cand.mid) : Math.max(colTop, rawY);
     }
 
     function selectBestMonotonicAnchors20(candidates, minSameColGapPx = 56) {
@@ -2125,6 +2090,8 @@
           const b = sorted[i];
           if (b.num <= a.num) continue;
           if (a.colIdx === b.colIdx && (b.yPx - a.yPx) < minSameColGapPx) continue;
+          const colDiff = b.colIdx - a.colIdx;
+          if (b.num - a.num > colDiff * 6 + 6) continue;
           const candScore = dp[j] + sorted[i].score;
           if (candScore > dp[i]) {
             dp[i] = candScore;
@@ -2132,15 +2099,133 @@
           }
         }
       }
-      let best = 0;
-      for (let i = 1; i < n; i++) if (dp[i] > dp[best]) best = i;
+      let bestIdx = 0;
+      for (let i = 1; i < n; i++) if (dp[i] > dp[bestIdx]) bestIdx = i;
+
       const chain = [];
-      let cur = best;
-      while (cur !== -1) {
-        chain.push(sorted[cur]);
-        cur = prev[cur];
-      }
+      for (let cur = bestIdx; cur !== -1; cur = prev[cur]) chain.push(sorted[cur]);
       return chain.reverse();
+    }
+
+    function extractGongmuwonTextCandidates(pagesData) {
+      const rawCandidates = [];
+      const sharedHeaders = [];
+
+      for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
+        const page = pagesData[pIdx];
+        const midX = page.width * 0.5;
+        const headerExcludeY = page.height * 0.915;
+
+        const cols = [
+          { col: "left", colIdx: pIdx * 2, xMin: 0, xMax: midX },
+          { col: "right", colIdx: pIdx * 2 + 1, xMin: midX, xMax: page.width }
+        ];
+
+        for (const c of cols) {
+          const colTokens = page.tokens
+            .filter(t => t.x >= c.xMin && t.x < c.xMax && t.y <= headerExcludeY)
+            .sort((a, b) => b.y - a.y || a.x - b.x);
+
+          const lines = [];
+          for (const t of colTokens) {
+            const last = lines[lines.length - 1];
+            if (last && Math.abs(last.y - t.y) <= 5.5) last.tokens.push(t);
+            else lines.push({ y: t.y, tokens: [t] });
+          }
+
+          const lineMeta = lines.map(line => {
+            line.tokens.sort((a, b) => a.x - b.x);
+            const firstTok = line.tokens[0];
+            const text = line.tokens.map(t => t.str).join(" ").trim();
+            const maxH = Math.max(...line.tokens.map(t => t.h || 10));
+            const [, vpY] = page.renderViewport.convertToViewportPoint(firstTok.x, line.y);
+            const fontHPx = Math.max(14, Math.ceil(maxH * page.scale));
+            return {
+              line,
+              firstTok,
+              text,
+              indent: firstTok.x - c.xMin,
+              yPx: Math.max(0, Math.floor(vpY - fontHPx * 1.15))
+            };
+          });
+
+          // 단의 실제 본문 왼쪽 기준선(colMinX) 계산
+          const validIndents = lineMeta
+            .filter(lm => lm.text.length >= 2 && !/공개경쟁임용|필기시험|책형|\d+\s*쪽$/.test(lm.text))
+            .map(lm => lm.indent)
+            .sort((a, b) => a - b);
+          const colMinIndent = validIndents.length ? validIndents[Math.floor(validIndents.length * 0.1)] : 0;
+
+          for (let li = 0; li < lineMeta.length; li++) {
+            const lm = lineMeta[li];
+            const { text, indent, yPx } = lm;
+            if (/공개경쟁임용|필기시험|^[A-E가-마]?\s*책형$|^\d+\s*쪽$/.test(text)) continue;
+
+            // 공통 지문 / 공통 지시문 감지 (전각 물결 ～, 22년 ※ ... [문 1.~문 3.] 모두 지원)
+            const nextText = (li + 1 < lineMeta.length && (lineMeta[li + 1].yPx - yPx) < 42) ? lineMeta[li + 1].text : "";
+            const combinedTwo = `${text} ${nextText}`.trim();
+
+            let rangeMatch = text.match(/^[\[［]\s*(?:문\s*)?(\d{1,2})\s*\.?\s*[~∼～\-–—]\s*(?:문\s*)?(\d{1,2})\s*\.?\s*[\]］]\s*(.*)$/);
+            let isOldStyleRange = false;
+            if (!rangeMatch && /^※/.test(text)) {
+              const mOld = combinedTwo.match(/^※\s*(.*?)\s*[\[［]\s*(?:문\s*)?(\d{1,2})\s*\.?\s*[~∼～\-–—]\s*(?:문\s*)?(\d{1,2})\s*\.?\s*[\]］]/);
+              if (mOld) {
+                rangeMatch = [mOld[0], mOld[2], mOld[3], mOld[1]];
+                isOldStyleRange = true;
+              }
+            }
+
+            if (rangeMatch && indent <= colMinIndent + 28) {
+              const startNum = parseInt(rangeMatch[1], 10);
+              const endNum = parseInt(rangeMatch[2], 10);
+              if (startNum >= 1 && endNum <= 20 && endNum > startNum) {
+                const fullInstruction = isOldStyleRange
+                  ? combinedTwo
+                  : (nextText && !/^(?:문\s*)?\d{1,2}\s*\./.test(nextText) && /하시오|고르시오|것은/.test(nextText)
+                      ? combinedTwo
+                      : text);
+                // '다음 글을 읽고 물음에 답하시오'만 공통 지문(hasPassage = true)으로 분류
+                const hasPassage = /다음\s*글을\s*읽고\s*물음에\s*답하시오/.test(fullInstruction);
+                sharedHeaders.push({
+                  colIdx: c.colIdx,
+                  startNum,
+                  endNum,
+                  yPx,
+                  label: `[${startNum}~${endNum}] 공통 지문`,
+                  instructionText: fullInstruction,
+                  hasPassage
+                });
+                continue;
+              }
+            }
+
+            // 문항 번호 감지: 23~26년("1.", "1 .") + 22년("문 1.", "문5.")
+            const qMatch = text.match(/^(?:문\s*)?(\d{1,2})\s*\.(?!\d)\s*(.*)$/);
+            if (!qMatch) continue;
+            const qNum = parseInt(qMatch[1], 10);
+            if (qNum < 1 || qNum > 20) continue;
+
+            // 공문서·개요 내부의 들여쓰기 번호(indent가 너무 큰 경우) 제외
+            const indentDiff = indent - colMinIndent;
+            if (indentDiff > 24) continue;
+
+            const isOldNum = /^문\s*\d/.test(text);
+            const rest = qMatch[2] || "";
+            const hasQuestionCue = /것은\??|고르시오|고르면|옳은|옳지|적절|설명|이해|추론|내용|회로|신호|전압|전류|논리|함수|부호|방식|시스템|주파수|변조|전송|빈칸|어법|어색|제목|주제|요지|일치|순서|위치|밑줄|대화/.test(rest);
+            const score = 70 + (isOldNum ? 30 : 0) + (hasQuestionCue ? 25 : 0) - Math.max(0, indentDiff) * 2.5;
+
+            rawCandidates.push({
+              num: qNum,
+              colIdx: c.colIdx,
+              yPx,
+              textSnippet: text,
+              score
+            });
+          }
+        }
+      }
+
+      return { rawCandidates, sharedHeaders };
     }
 
     function fillMissingYPxInCol20(items, bands, colTop, colBottom) {
@@ -2149,388 +2234,248 @@
         if (items[i].yPx !== null) { i++; continue; }
         let j = i;
         while (j < items.length && items[j].yPx === null) j++;
-        const cnt = j - i;
+        const missing = j - i;
         const prevY = i > 0 ? items[i - 1].yPx : colTop;
         const nextY = j < items.length ? items[j].yPx : colBottom;
-        const segH = nextY - prevY;
         if (i === 0) {
           items[0].yPx = colTop;
-          for (let k = 1; k < cnt; k++) {
-            const ideal = colTop + Math.floor((segH * k) / cnt);
-            items[k].yPx = snapYToWhitespaceMid(bands, ideal, colTop + 40, nextY - 40);
+          for (let k = 1; k < missing; k++) {
+            const ideal = colTop + Math.floor(((nextY - colTop) * k) / missing);
+            items[k].yPx = snapYToAboveWhitespace(bands, ideal, colTop, 60);
           }
         } else {
-          for (let k = 0; k < cnt; k++) {
-            const ideal = prevY + Math.floor((segH * (k + 1)) / (cnt + 1));
-            items[i + k].yPx = snapYToWhitespaceMid(bands, ideal, prevY + 40, nextY - 40);
+          for (let k = 0; k < missing; k++) {
+            const ideal = prevY + Math.floor(((nextY - prevY) * (k + 1)) / (missing + 1));
+            items[i + k].yPx = snapYToAboveWhitespace(bands, ideal, colTop, 60);
           }
         }
         i = j;
       }
+      items.sort((a, b) => a.yPx - b.yPx);
     }
 
-    // 9급 공무원 텍스트 레이어에서 문항 번호 후보 & 공통 지문/지시문 추출 (22~26년 양식 통합)
-    function extractGongmuwonTextCandidates(pagesData) {
-      const candidates = [];
-      const sharedBlocks = []; // { from, to, colIdx, yPx, text, isSharedPassage }
-
+    async function parseGongmuwon20Pdf(pagesData, fileName) {
+      const columns = [];
       for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
         const page = pagesData[pIdx];
-        const midX = page.canvas.width * 0.5;
-        const cols = [
-          { colIdx: pIdx * 2, xMin: 0, xMax: midX },
-          { colIdx: pIdx * 2 + 1, xMin: midX, xMax: page.canvas.width }
-        ];
-
-        // 머리글(상단 9% 이내 공개경쟁임용/책형/쪽) Y하한 추정
-        let headerBottomPx = Math.floor(page.canvas.height * 0.055);
-        page.tokens.forEach(t => {
-          if (t.yPx < page.canvas.height * 0.11 && /공개경쟁|필기시험|책형|\d+\s*쪽/.test(t.str)) {
-            headerBottomPx = Math.max(headerBottomPx, t.yPx + t.hPx + 6);
-          }
-        });
-        page.headerBottomPx = headerBottomPx;
-
-        for (const c of cols) {
-          const colToks = page.tokens
-            .filter(t => t.xPx >= c.xMin && t.xPx < c.xMax && t.yPx >= headerBottomPx)
-            .sort((a, b) => a.yPx - b.yPx || a.xPx - b.xPx);
-
-          // 같은 줄 토큰 묶기
-          const lines = [];
-          for (const t of colToks) {
-            const last = lines[lines.length - 1];
-            if (last && Math.abs(last.yPx - t.yPx) <= Math.max(8, t.hPx * 0.65)) {
-              last.tokens.push(t);
-              last.yPx = Math.min(last.yPx, t.yPx);
-              last.hPx = Math.max(last.hPx, t.hPx);
-            } else {
-              lines.push({ yPx: t.yPx, hPx: t.hPx, tokens: [t] });
-            }
-          }
-
-          lines.forEach(l => l.tokens.sort((a, b) => a.xPx - b.xPx));
-
-          // 이 단에서 문항 번호처럼 보이는 줄들의 최소 X좌표 기준선 계산 (들여쓰기된 공문서 1. 2. 3. 필터용)
-          const qLikeXs = [];
-          for (const l of lines) {
-            const first = l.tokens[0];
-            if (!first) continue;
-            const txt = l.tokens.map(t => t.str).join(" ").trim();
-            if (/^(?:문\s*)?\d{1,2}\s*\.(?!\d)/.test(txt)) {
-              qLikeXs.push(first.xPx - c.xMin);
-            }
-          }
-          qLikeXs.sort((a, b) => a - b);
-          const colBaseIndent = qLikeXs.length > 0 ? qLikeXs[0] : (page.canvas.width * 0.03);
-
-          for (let li = 0; li < lines.length; li++) {
-            const l = lines[li];
-            const first = l.tokens[0];
-            if (!first) continue;
-            const indent = first.xPx - c.xMin;
-            const lineText = l.tokens.map(t => t.str).join(" ").trim();
-            const nextLineText = li + 1 < lines.length ? lines[li + 1].tokens.map(t => t.str).join(" ").trim() : "";
-
-            // 1) 공통 지문/지시문 헤더 감지
-            // 형식 A (23~26년): [6~7] 다음 글을 읽고 물음에 답하시오. / [1~5] 밑줄 친 부분에... (전각 물결 ～, 괄호 ［］ 지원)
-            const mRangeFront = lineText.match(/^[\[［]\s*(\d{1,2})\s*[~～∼\-–—]\s*(\d{1,2})\s*[\]］]\s*(.*)$/);
-            // 형식 B (22년 이전): ※ 밑줄 친 부분의 의미와 가장 가까운 것을 고르시오. [문 1.~문 3.] (줄바꿈 포함)
-            let mRangeBack = null;
-            let combinedBackText = lineText;
-            if (!mRangeFront && /^※/.test(lineText)) {
-              mRangeBack = lineText.match(/[\[［]\s*(?:문\s*)?(\d{1,2})\.?\s*[~～∼\-–—]\s*(?:문\s*)?(\d{1,2})\.?\s*[\]］]/);
-              if (!mRangeBack && nextLineText) {
-                combinedBackText = `${lineText} ${nextLineText}`.trim();
-                mRangeBack = combinedBackText.match(/[\[［]\s*(?:문\s*)?(\d{1,2})\.?\s*[~～∼\-–—]\s*(?:문\s*)?(\d{1,2})\.?\s*[\]］]/);
-              }
-            }
-
-            if (mRangeFront || mRangeBack) {
-              const from = parseInt((mRangeFront || mRangeBack)[1], 10);
-              const to = parseInt((mRangeFront || mRangeBack)[2], 10);
-              if (from >= 1 && to <= 20 && from < to && indent <= colBaseIndent + 55) {
-                let fullInstr = mRangeFront ? lineText : combinedBackText;
-                if (mRangeFront && nextLineText && !/^(?:문\s*)?\d{1,2}\s*\./.test(nextLineText) && !/다\.?$|시오\.?$|세요\.?$/.test(lineText) && nextLineText.length < 40) {
-                  fullInstr = `${lineText} ${nextLineText}`;
-                }
-                // "다음 글을 읽고 물음에 답하시오"만 실제 공통 지문으로 취급, 나머지는 1줄 공통 지시문
-                const isSharedPassage = /다음\s*글을\s*읽고\s*물음에\s*답하시오/.test(fullInstr);
-                sharedBlocks.push({
-                  from, to, colIdx: c.colIdx,
-                  yPx: Math.max(headerBottomPx, l.yPx - 4),
-                  text: fullInstr,
-                  isSharedPassage
-                });
-                continue;
-              }
-            }
-
-            // 2) 문항 번호 감지: "1.", "1 .", "1.공통", "문 1.", "문5."
-            const mQ = lineText.match(/^(문\s*)?(\d{1,2})\s*\.(?!\d)\s*(.*)$/);
-            if (!mQ) continue;
-            const hasMunPrefix = Boolean(mQ[1]);
-            const qNum = parseInt(mQ[2], 10);
-            if (qNum < 1 || qNum > 20) continue;
-
-            // 과도하게 들여쓰기된 본문/공문서/개요 내부의 1. 2. 3. 제외
-            if (indent > colBaseIndent + 42) continue;
-
-            const rest = mQ[3] || "";
-            const hasQuestionCue = /것은\??|옳은|옳지|적절|고르|빈칸|밑줄|다음|윗글|설명|논리식|회로|신호|부호|함수|구하면|간략화|값은/.test(rest);
-            const score = 70 + (hasMunPrefix ? 35 : 0) + (hasQuestionCue ? 25 : 0) - Math.max(0, indent - colBaseIndent) * 1.4;
-
-            candidates.push({
-              num: qNum,
-              colIdx: c.colIdx,
-              yPx: Math.max(headerBottomPx, l.yPx - 5),
-              textSnippet: lineText,
-              score
-            });
-          }
-        }
+        const w = page.canvas.width;
+        const h = page.canvas.height;
+        const midPx = Math.floor(w * 0.5);
+        // 9급 공무원 시험지는 쪽번호가 상단에 있어 본문이 하단 99.2%까지 내려옴
+        const colBottom = Math.floor(h * 0.992);
+        const colTopBase = Math.floor(h * 0.078);
+        columns.push({ page, col: "left", sx: Math.floor(w * 0.02), ex: midPx - 3, topY: colTopBase, bottomY: colBottom });
+        columns.push({ page, col: "right", sx: midPx + 3, ex: Math.floor(w * 0.98), topY: colTopBase, bottomY: colBottom });
       }
 
-      return { candidates, sharedBlocks };
-    }
+      const { rawCandidates, sharedHeaders } = extractGongmuwonTextCandidates(pagesData);
+      let anchors = selectBestMonotonicAnchors20(rawCandidates, 56);
 
-    // 9급 공무원 20문항 최종 파서 (텍스트 우선 + 부족 시 Tesseract OCR 보강 + 99.2% 바닥선)
-    async function parseGongmuwon20Pdf(pagesData, fileName) {
-      const firstPageText = (pagesData[0]?.tokens || []).map(t => t.str).join(" ");
-      const meta = detectSubjectAndBookType(fileName, firstPageText);
-      const { candidates: textCands, sharedBlocks } = extractGongmuwonTextCandidates(pagesData);
-
-      let allCands = [...textCands];
-      let anchors = selectBestMonotonicAnchors20(allCands, 56);
-
-      // 텍스트로 18문항 미만만 잡혔으면 좌측 번호 띠 OCR로 보강
+      // 텍스트 레이어가 불완전해 18문항 미만이면 Tesseract.js 좌측 번호 띠 OCR로 보강
       if (anchors.length < 18 && window.Tesseract) {
         let worker = null;
         try {
-          showPdfProgress(true, `${fileName} · OCR 번호 보강 중...`, "누락된 문항 번호 위치를 스캔합니다.", 55);
+          showPdfProgress(true, "OCR 번호 위치 보강 중...", fileName, 45);
           worker = await Tesseract.createWorker("eng");
           await worker.setParameters({ tessedit_char_whitelist: "0123456789." });
-          for (let pIdx = 0; pIdx < pagesData.length; pIdx++) {
-            const page = pagesData[pIdx];
-            const w = page.canvas.width, h = page.canvas.height;
-            const midX = Math.floor(w * 0.5);
-            const topY = page.headerBottomPx || Math.floor(h * 0.06);
-            const botY = Math.floor(h * 0.992);
-            const colDefs = [
-              { colIdx: pIdx * 2, sx: Math.floor(w * 0.02), ex: midX - 2 },
-              { colIdx: pIdx * 2 + 1, sx: midX + 2, ex: Math.floor(w * 0.98) }
-            ];
-            for (const cd of colDefs) {
-              const stripW = Math.max(36, Math.floor((cd.ex - cd.sx) * 0.12));
-              const stripH = botY - topY;
-              const sc = document.createElement("canvas");
-              sc.width = stripW * 2; sc.height = stripH * 2;
-              const sctx = sc.getContext("2d");
-              sctx.fillStyle = "#fff";
-              sctx.fillRect(0, 0, sc.width, sc.height);
-              sctx.drawImage(page.canvas, cd.sx, topY, stripW, stripH, 0, 0, sc.width, sc.height);
-              const { data } = await worker.recognize(sc);
-              for (const wd of (data.words || [])) {
-                const m = (wd.text || "").trim().match(/^(\d{1,2})\.$/);
-                if (!m) continue;
-                const qNum = parseInt(m[1], 10);
-                if (qNum < 1 || qNum > 20) continue;
-                allCands.push({
-                  num: qNum,
-                  colIdx: cd.colIdx,
-                  yPx: Math.max(topY, topY + Math.floor(wd.bbox.y0 / 2) - 6),
-                  textSnippet: "",
-                  score: 45 + (wd.confidence || 40) * 0.4
-                });
-              }
+          const ocrCandidates = [...rawCandidates];
+
+          for (let cIdx = 0; cIdx < columns.length; cIdx++) {
+            const colInfo = columns[cIdx];
+            const colW = colInfo.ex - colInfo.sx;
+            const stripW = Math.max(40, Math.floor(colW * 0.14));
+            const stripH = colInfo.bottomY - colInfo.topY;
+            const sc = document.createElement("canvas");
+            sc.width = stripW * 2;
+            sc.height = stripH * 2;
+            const sctx = sc.getContext("2d");
+            sctx.fillStyle = "#ffffff";
+            sctx.fillRect(0, 0, sc.width, sc.height);
+            sctx.drawImage(colInfo.page.canvas, colInfo.sx, colInfo.topY, stripW, stripH, 0, 0, sc.width, sc.height);
+
+            const { data } = await worker.recognize(sc);
+            for (const w of (data.words || [])) {
+              const m = (w.text || "").trim().match(/^(\d{1,2})\.?$/);
+              if (!m) continue;
+              const qNum = parseInt(m[1], 10);
+              if (qNum < 1 || qNum > 20) continue;
+              const yOnPage = colInfo.topY + Math.floor(w.bbox.y0 / 2) - 8;
+              ocrCandidates.push({ num: qNum, colIdx: cIdx, yPx: Math.max(colInfo.topY, yOnPage), textSnippet: "", score: (w.confidence || 50) });
             }
           }
           await worker.terminate();
-          anchors = selectBestMonotonicAnchors20(allCands, 56);
+          const ocrAnchors = selectBestMonotonicAnchors20(ocrCandidates, 56);
+          if (ocrAnchors.length > anchors.length) anchors = ocrAnchors;
         } catch (err) {
-          console.warn("OCR 보강 생략:", err);
           if (worker) { try { await worker.terminate(); } catch (_) {} }
+          console.warn("OCR 보강 생략:", err);
         }
       }
 
-      const totalCols = pagesData.length * 2;
+      const colBands = columns.map(c => findWhitespaceBands(c.page.canvas, c.sx, c.ex - c.sx, c.topY, c.bottomY));
       const anchorByNum = new Map(anchors.map(a => [a.num, a]));
-      const colBuckets = Array.from({ length: totalCols }, () => []);
-      anchors.forEach(a => colBuckets[a.colIdx].push({ ...a }));
+      const colBuckets = columns.map(() => []);
+      anchors.forEach(a => {
+        const cInfo = columns[a.colIdx];
+        const snappedY = snapYToAboveWhitespace(colBands[a.colIdx], a.yPx, cInfo.topY, 34);
+        colBuckets[a.colIdx].push({ ...a, yPx: snappedY });
+      });
 
-      // 누락 번호(1~20) 보간 배치
+      // 누락 번호(1~20) 보간
       for (let num = 1; num <= 20; num++) {
         if (anchorByNum.has(num)) continue;
         let prevA = null, nextA = null;
-        for (let k = num - 1; k >= 1; k--) if (anchorByNum.has(k)) { prevA = anchorByNum.get(k); break; }
-        for (let k = num + 1; k <= 20; k++) if (anchorByNum.has(k)) { nextA = anchorByNum.get(k); break; }
+        for (let k = num - 1; k >= 1; k--) { if (anchorByNum.has(k)) { prevA = anchorByNum.get(k); break; } }
+        for (let k = num + 1; k <= 20; k++) { if (anchorByNum.has(k)) { nextA = anchorByNum.get(k); break; } }
         let targetColIdx = 0;
-        if (prevA && nextA) {
-          targetColIdx = prevA.colIdx === nextA.colIdx
-            ? prevA.colIdx
-            : (colBuckets[prevA.colIdx].length <= colBuckets[nextA.colIdx].length ? prevA.colIdx : nextA.colIdx);
-        } else if (prevA) {
-          targetColIdx = prevA.colIdx;
-        } else if (nextA) {
-          targetColIdx = nextA.colIdx;
-        } else {
-          targetColIdx = Math.min(totalCols - 1, Math.floor(((num - 1) / 20) * totalCols));
-        }
+        if (prevA && nextA) targetColIdx = prevA.colIdx;
+        else if (prevA) targetColIdx = prevA.colIdx;
+        else if (nextA) targetColIdx = nextA.colIdx;
+        else targetColIdx = Math.min(columns.length - 1, Math.floor(((num - 1) / 20) * columns.length));
         colBuckets[targetColIdx].push({ num, colIdx: targetColIdx, yPx: null, textSnippet: "" });
       }
 
-      // 단별 여백 띠 계산 & 누락 Y 보간
-      const colInfoList = [];
-      for (let cIdx = 0; cIdx < totalCols; cIdx++) {
-        const page = pagesData[Math.floor(cIdx / 2)];
-        const isLeft = cIdx % 2 === 0;
-        const w = page.canvas.width, h = page.canvas.height;
-        const midPx = Math.floor(w * 0.5);
-        const sx = isLeft ? Math.floor(w * 0.02) : midPx + 2;
-        const ex = isLeft ? midPx - 2 : Math.floor(w * 0.98);
-        const colTop = page.headerBottomPx || Math.floor(h * 0.055);
-        const colBottom = Math.floor(h * 0.992); // 9급 공무원 바닥 여백 확장 (4번 선지·지문 잘림 방지)
-        const bands = findWhitespaceBands20(page.canvas, sx, ex - sx, colTop, colBottom);
+      for (let cIdx = 0; cIdx < columns.length; cIdx++) {
         const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
         if (items.some(it => it.yPx === null)) {
-          fillMissingYPxInCol20(items, bands, colTop, colBottom);
+          fillMissingYPxInCol20(items, colBands[cIdx], columns[cIdx].topY, columns[cIdx].bottomY);
         }
-        colInfoList.push({ cIdx, page, sx, ex, colTop, colBottom, bands, items });
       }
 
       const finalAnchorByNum = new Map();
-      colInfoList.forEach(ci => ci.items.forEach(it => finalAnchorByNum.set(it.num, it)));
+      colBuckets.forEach(bucket => bucket.forEach(it => finalAnchorByNum.set(it.num, it)));
 
-      // 공통 지문 이미지 크롭 & 공통 지시문 매핑 준비
+      // 공통 지문 크롭 및 공통 지시문 매핑
       const sharedPassageByNum = new Map();
-      const sharedInstrByNum = new Map();
-      for (const sb of sharedBlocks) {
-        if (sb.isSharedPassage) {
-          const firstQ = finalAnchorByNum.get(sb.from);
-          const ci = colInfoList[sb.colIdx];
-          if (firstQ && ci) {
-            const pStart = snapYToWhitespaceMid(ci.bands, sb.yPx, ci.colTop, ci.colBottom);
-            const pEnd = firstQ.colIdx === sb.colIdx
-              ? snapYToWhitespaceMid(ci.bands, firstQ.yPx, pStart + 30, ci.colBottom)
-              : ci.colBottom;
-            const passageUrl = trimCanvasWhitespace(ci.page.canvas, ci.sx, pStart, ci.ex - ci.sx, pEnd - pStart);
-            const label = `[${sb.from}~${sb.to}] 공통 지문`;
-            for (let n = sb.from; n <= sb.to; n++) {
-              sharedPassageByNum.set(n, {
-                url: passageUrl,
-                label,
-                isFirst: n === sb.from,
-                sameColAsFirst: firstQ.colIdx === sb.colIdx,
-                startY: pStart
-              });
+      const sharedInstructionByNum = new Map();
+      const mergedStartYByNum = new Map(); // 첫 문항에 공통 지문을 통합 크롭할 때의 시작 Y
+      const headerStopYInCol = new Map(); // 직전 문항이 공통 지문 헤더를 침범하지 않도록 경계 기록
+
+      for (const sh of sharedHeaders) {
+        const cInfo = columns[sh.colIdx];
+        const snappedHeaderY = snapYToAboveWhitespace(colBands[sh.colIdx], sh.yPx, cInfo.topY, 34);
+        if (!headerStopYInCol.has(sh.colIdx)) headerStopYInCol.set(sh.colIdx, []);
+        headerStopYInCol.get(sh.colIdx).push(snappedHeaderY);
+
+        if (sh.hasPassage) {
+          const firstQ = finalAnchorByNum.get(sh.startNum);
+          if (firstQ) {
+            // 첫 문항(예: 6번)이 같은 단에 있으면 공통 지문을 첫 문항 이미지에 통합
+            if (firstQ.colIdx === sh.colIdx && firstQ.yPx > snappedHeaderY) {
+              mergedStartYByNum.set(sh.startNum, snappedHeaderY);
+              const passageCrop = trimCanvasWhitespace(cInfo.page.canvas, cInfo.sx, snappedHeaderY, cInfo.ex - cInfo.sx, firstQ.yPx - snappedHeaderY);
+              if (passageCrop) {
+                for (let n = sh.startNum + 1; n <= sh.endNum; n++) {
+                  sharedPassageByNum.set(n, { url: passageCrop, label: sh.label });
+                }
+              }
+            } else {
+              // 공통 지문이 이전 단 하단에 있고 첫 문항이 다음 단 상단에 있는 경우
+              const passageCrop = trimCanvasWhitespace(cInfo.page.canvas, cInfo.sx, snappedHeaderY, cInfo.ex - cInfo.sx, cInfo.bottomY - snappedHeaderY);
+              if (passageCrop) {
+                for (let n = sh.startNum; n <= sh.endNum; n++) {
+                  sharedPassageByNum.set(n, { url: passageCrop, label: sh.label });
+                }
+              }
             }
           }
         } else {
-          for (let n = sb.from; n <= sb.to; n++) {
-            sharedInstrByNum.set(n, sb.text);
+          // 공통 지문이 아닌 공통 지시문([1~5] 밑줄 친 부분에...)은 1줄 텍스트 배너로만 연결
+          for (let n = sh.startNum; n <= sh.endNum; n++) {
+            sharedInstructionByNum.set(n, sh.instructionText);
           }
         }
       }
 
-      // 각 단의 문항 영역 크롭
+      // 각 단별 문항 이미지 크롭
       const questions = [];
-      for (const ci of colInfoList) {
-        const items = ci.items;
-        const colSharedBlocks = sharedBlocks.filter(sb => sb.colIdx === ci.cIdx);
+      for (let cIdx = 0; cIdx < columns.length; cIdx++) {
+        const cInfo = columns[cIdx];
+        const items = colBuckets[cIdx].sort((a, b) => a.num - b.num);
+        const stopYs = (headerStopYInCol.get(cIdx) || []).sort((a, b) => a - b);
 
         for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          const spInfo = sharedPassageByNum.get(it.num);
-          let startY = snapYToWhitespaceMid(ci.bands, it.yPx, ci.colTop, ci.colBottom);
-          let passageIntegrated = false;
+          const cur = items[i];
+          const startY = mergedStartYByNum.has(cur.num) ? mergedStartYByNum.get(cur.num) : cur.yPx;
+          let endY = i < items.length - 1 ? items[i + 1].yPx : cInfo.bottomY;
 
-          // 공통 지문의 첫 문항이 지문과 같은 단에 있으면 하나로 통합 크롭
-          if (spInfo && spInfo.isFirst && spInfo.sameColAsFirst && spInfo.startY < startY) {
-            startY = spInfo.startY;
-            passageIntegrated = true;
-          }
+          // 직후에 다른 공통 지문/지시문 헤더가 있으면 거기서 깔끔하게 절단
+          const nextHeaderStop = stopYs.find(sy => sy > cur.yPx + 35 && sy < endY);
+          if (nextHeaderStop) endY = nextHeaderStop;
 
-          let rawEndY = i < items.length - 1 ? items[i + 1].yPx : ci.colBottom;
-          // 현재 문항과 다음 문항 사이에 공통 지문/지시문 헤더가 끼어 있으면 그 헤더 직전에서 자름
-          for (const sb of colSharedBlocks) {
-            if (sb.yPx > it.yPx + 20 && sb.yPx < rawEndY) {
-              rawEndY = sb.yPx;
-            }
-          }
-          const endY = i < items.length - 1 || rawEndY < ci.colBottom
-            ? snapYToWhitespaceMid(ci.bands, rawEndY, startY + 35, ci.colBottom)
-            : ci.colBottom;
-
-          const cropUrl = trimCanvasWhitespace(ci.page.canvas, ci.sx, startY, ci.ex - ci.sx, endY - startY);
+          const cropUrl = trimCanvasWhitespace(cInfo.page.canvas, cInfo.sx, startY, cInfo.ex - cInfo.sx, Math.max(40, endY - startY));
+          const passageObj = sharedPassageByNum.get(cur.num) || null;
           questions.push({
-            num: it.num,
+            num: cur.num,
             answer: 1,
             answerMatched: false,
-            explanation: "공식 정답표 PDF를 불러오거나 정답표에서 정답을 입력해 주세요.",
+            explanation: "",
             fullQuestionCropUrl: cropUrl,
             fullQuestionCropUrls: cropUrl ? [cropUrl] : [],
-            sharedPassageUrl: spInfo ? spInfo.url : null,
-            sharedPassageLabel: spInfo ? spInfo.label : "",
-            passageIntegrated,
-            sharedInstructionText: sharedInstrByNum.get(it.num) || "",
-            textSnippet: it.textSnippet || ""
+            sharedPassageUrl: passageObj ? passageObj.url : "",
+            sharedPassageLabel: passageObj ? passageObj.label : "",
+            sharedInstructionText: sharedInstructionByNum.get(cur.num) || "",
+            textSnippet: cur.textSnippet || ""
           });
         }
       }
 
       questions.sort((a, b) => a.num - b.num);
-      return {
-        title: fileName.replace(/\.pdf$/i, ""),
-        subject: meta.subject,
-        bookType: meta.bookType,
-        year: meta.year,
-        questions
-      };
+      const firstPageText = (pagesData[0]?.tokens || []).map(t => t.str).join(" ");
+      const { subject, bookType } = detectSubjectAndBookType(fileName, firstPageText);
+      const year = extractExamYear(fileName, firstPageText);
+      const title = fileName.replace(/\.pdf$/i, "");
+
+      return { title, subject, bookType, year, questions };
     }
 
-    // 문제지 PDF 다중 업로드 핸들러
+    // 문제 PDF 다중 업로드 핸들러
     els.pdfUpload.addEventListener("change", async e => {
       const files = Array.from(e.target.files || []);
       if (!files.length) return;
-      let lastExamId = null;
 
+      let lastCreatedId = null;
+      let successCount = 0;
       try {
         for (let fi = 0; fi < files.length; fi++) {
           const file = files[fi];
-          const basePct = Math.round((fi / files.length) * 100);
-          showPdfProgress(true, `문제 PDF 분석 중 (${fi + 1}/${files.length})`, file.name, basePct + 5);
+          showPdfProgress(true, `문제 PDF 분석 중 (${fi + 1}/${files.length})`, file.name, Math.round((fi / files.length) * 100));
 
           const buf = await file.arrayBuffer();
           const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
           const pagesData = [];
-          const SCALE = 2.0;
+          const RENDER_SCALE = 2.0;
 
           for (let p = 1; p <= pdf.numPages; p++) {
             const page = await pdf.getPage(p);
-            const vp = page.getViewport({ scale: SCALE });
+            const viewport = page.getViewport({ scale: 1.0 });
+            const renderViewport = page.getViewport({ scale: RENDER_SCALE });
+            const content = await page.getTextContent();
+
             const canvas = document.createElement("canvas");
-            canvas.width = Math.floor(vp.width);
-            canvas.height = Math.floor(vp.height);
+            canvas.width = Math.floor(renderViewport.width);
+            canvas.height = Math.floor(renderViewport.height);
             const ctx = canvas.getContext("2d");
             ctx.fillStyle = "#ffffff";
             ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvasContext: ctx, viewport: vp }).promise;
+            await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
 
-            const content = await page.getTextContent();
             const tokens = content.items
               .filter(it => it.str && it.str.trim().length > 0)
-              .map(it => {
-                const [vx, vy] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
-                const hPx = Math.max(8, Math.abs(it.transform[3] || 10) * SCALE);
-                return { str: it.str.trim(), xPx: vx, yPx: vy - hPx, hPx };
-              });
-            pagesData.push({ pageNum: p, canvas, tokens });
+              .map(it => ({
+                str: it.str.trim(),
+                x: it.transform[4],
+                y: it.transform[5],
+                w: it.width || 0,
+                h: Math.abs(it.transform[3]) || it.height || 10
+              }));
+            pagesData.push({ pageNum: p, width: viewport.width, height: viewport.height, scale: RENDER_SCALE, renderViewport, canvas, tokens });
           }
 
           const parsed = await parseGongmuwon20Pdf(pagesData, file.name);
-          const examId = `gmw_${Date.now()}_${fi}`;
-          library.exams[examId] = {
-            id: examId,
+          const newId = `gmw_${Date.now()}_${fi}`;
+          library.exams[newId] = {
+            id: newId,
             title: parsed.title,
             subject: parsed.subject,
             bookType: parsed.bookType,
@@ -2541,16 +2486,20 @@
             aiOverallReview: "",
             updatedAt: Date.now()
           };
-          lastExamId = examId;
-          if (parsed.year) activeYearFilter = String(parsed.year);
+          lastCreatedId = newId;
+          successCount++;
         }
 
-        if (lastExamId) activateExam(lastExamId, true);
-        triggerAutoSyncDebounced();
+        if (lastCreatedId) {
+          const created = library.exams[lastCreatedId];
+          if (created?.year) activeYearFilter = String(created.year);
+          activateExam(lastCreatedId, true);
+          triggerAutoSyncDebounced();
+        }
         showPdfProgress(false);
-        showToast(`${files.length}개 과목 문제지 불러오기 완료! [도구 → 공식 정답표 PDF 불러오기]로 정답을 매칭하세요.`, "success");
+        showToast(`${successCount}개 과목 PDF 불러오기 완료! [도구 → 공식 정답표 PDF 불러오기]로 정답을 매칭하세요.`, "success");
       } catch (err) {
-        console.error("문제 PDF 오류:", err);
+        console.error("9급 PDF 업로드 오류:", err);
         showPdfProgress(false);
         showToast(`PDF 분석 오류: ${err.message}`, "error");
       } finally {
@@ -2559,9 +2508,9 @@
     });
 
     // =========================================================================
-    // 공식 정답표 PDF 파서 (연도 + 과목명 정확 일치 매칭, 타 과목 오적용 차단)
+    // 공식 정답표 PDF 파서 & 연도·과목명 정확 매칭 모달
     // =========================================================================
-    async function parseOfficialAnswerPdf(file) {
+    async function parseOfficialAnswerKeyPdf(file) {
       const buf = await file.arrayBuffer();
       const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
       const rows = [];
@@ -2569,107 +2518,103 @@
 
       for (let p = 1; p <= pdf.numPages; p++) {
         const page = await pdf.getPage(p);
-        const vp = page.getViewport({ scale: 1.0 });
         const content = await page.getTextContent();
-        const toks = content.items
+        const tokens = content.items
           .filter(it => it.str && it.str.trim().length > 0)
-          .map(it => {
-            const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
-            return { str: it.str.trim(), x, y };
-          })
-          .sort((a, b) => a.y - b.y || a.x - b.x);
+          .map(it => ({ str: it.str.trim(), x: it.transform[4], y: it.transform[5] }))
+          .sort((a, b) => b.y - a.y || a.x - b.x);
 
-        if (!detectedYear && p === 1) {
-          detectedYear = extractExamYear(toks.map(t => t.str).join(" "));
+        if (!detectedYear) {
+          detectedYear = extractExamYear(tokens.slice(0, 30).map(t => t.str).join(" "));
         }
 
-        // Y좌표 기준 행 그룹핑
+        // Y좌표 기준 행 묶기
         const lines = [];
-        for (const t of toks) {
+        for (const t of tokens) {
           const last = lines[lines.length - 1];
           if (last && Math.abs(last.y - t.y) <= 7) last.tokens.push(t);
           else lines.push({ y: t.y, tokens: [t] });
         }
 
-        for (const l of lines) {
-          l.tokens.sort((a, b) => a.x - b.x);
-          const strs = l.tokens.map(t => t.str);
+        for (const line of lines) {
+          line.tokens.sort((a, b) => a.x - b.x);
+          const strs = line.tokens.map(t => t.str);
           // 뒤에서부터 1~4 숫자 20개 추출
-          const ansDigits = [];
+          const digits = [];
           let cutIdx = strs.length;
-          for (let i = strs.length - 1; i >= 0 && ansDigits.length < 20; i--) {
-            const s = strs[i];
-            if (/^[1-4]$/.test(s)) {
-              ansDigits.unshift(parseInt(s, 10));
+          for (let i = strs.length - 1; i >= 0 && digits.length < 20; i--) {
+            const parts = strs[i].split(/\s+/);
+            const allValid = parts.every(p => /^[1-4]$/.test(p));
+            if (allValid) {
+              for (let k = parts.length - 1; k >= 0 && digits.length < 20; k--) {
+                digits.unshift(parseInt(parts[k], 10));
+              }
               cutIdx = i;
-            } else if (/^[1-4\s]+$/.test(s)) {
-              const ds = s.replace(/\s+/g, "").split("").map(Number);
-              if (ansDigits.length + ds.length <= 20) {
-                ansDigits.unshift(...ds);
-                cutIdx = i;
-              } else break;
-            } else {
+            } else if (digits.length > 0) {
               break;
             }
           }
-          if (ansDigits.length !== 20) continue;
+          if (digits.length !== 20) continue;
 
-          // 앞쪽 토큰에서 연번 · 과목명 · 책형 분리
-          const prefix = strs.slice(0, cutIdx);
-          if (prefix.length && /^\d+$/.test(prefix[0])) prefix.shift(); // 연번 제거
+          // 앞쪽 토큰에서 연번·과목명·책형 분리
+          const prefix = strs.slice(0, cutIdx).filter(s => !/^\d{1,3}$/.test(s));
           let bookType = "";
-          if (prefix.length && /^[A-Ea-e가나다라]$/.test(prefix[prefix.length - 1])) {
+          if (prefix.length > 0 && /^[A-E가나다라마]$/i.test(prefix[prefix.length - 1])) {
             bookType = prefix.pop().toUpperCase();
           }
           const rawSubject = prefix.join(" ").trim();
-          const subjectKey = normalizeSubjectKey(rawSubject);
-          if (!subjectKey || /^(과목명|연번|책형)/.test(subjectKey)) continue;
+          if (!rawSubject || /과목명|연번|정답표/.test(rawSubject)) continue;
 
-          rows.push({ rawSubject, subjectKey, bookType, answers: ansDigits });
+          rows.push({
+            subject: rawSubject,
+            normalizedSubject: normalizeSubjectKey(rawSubject),
+            bookType,
+            answers: digits
+          });
         }
       }
-
       return { rows, year: detectedYear };
     }
 
     function getAutoMatchedExamsForAnswerRows() {
-      const sameYearOnly = Boolean(els.matchSameYearOnlyCheckbox.checked);
+      const sameYearOnly = Boolean(els.matchSameYearOnlyCheckbox?.checked);
       const matched = [];
       let skippedDiffYear = 0;
 
-      Object.values(library.exams || {}).forEach(exam => {
-        const exKey = normalizeSubjectKey(exam.subject || exam.title);
-        if (!exKey) return;
-        const candidates = parsedAnswerPdfRows.filter(r => r.subjectKey === exKey);
-        if (!candidates.length) return;
+      for (const exam of Object.values(library.exams || {})) {
+        const examSubjKey = normalizeSubjectKey(exam.subject || exam.title || "");
+        if (!examSubjKey) continue;
+        const examYear = exam.year || extractExamYear(exam.title || "");
 
-        // 연도 불일치 보호
-        if (sameYearOnly && parsedAnswerPdfYear && exam.year && exam.year !== parsedAnswerPdfYear) {
+        if (sameYearOnly && parsedAnswerPdfYear && examYear && examYear !== parsedAnswerPdfYear) {
           skippedDiffYear++;
-          return;
+          continue;
         }
-        // 책형 일치 우선
-        let chosen = candidates[0];
+
+        // 과목명 완전 일치(===) 항목만 매칭 (타 과목 오인식 원천 차단)
+        const exactRows = parsedAnswerPdfRows.filter(r => r.normalizedSubject === examSubjKey);
+        if (!exactRows.length) continue;
+
+        let chosen = exactRows[0];
         if (exam.bookType) {
-          const btHit = candidates.find(r => r.bookType && r.bookType.toUpperCase() === exam.bookType.toUpperCase());
-          if (btHit) chosen = btHit;
+          const sameBook = exactRows.find(r => r.bookType && r.bookType.toUpperCase() === exam.bookType.toUpperCase());
+          if (sameBook) chosen = sameBook;
         }
         matched.push({ exam, row: chosen });
-      });
-
+      }
       return { matched, skippedDiffYear };
     }
 
     function applyAnswerRowToExam(exam, row) {
-      if (!exam || !row) return;
+      if (!exam || !row || !Array.isArray(row.answers)) return;
       const n = Math.min(exam.questions.length, row.answers.length);
       for (let i = 0; i < n; i++) {
         const ans = row.answers[i];
         exam.questions[i].answer = ans;
         exam.questions[i].answerMatched = true;
-        exam.questions[i].explanation = `공식 정답표(${row.rawSubject}${row.bookType ? " " + row.bookType + "책형" : ""}) 기준 정답은 ${CIRCLED_NUMS[ans - 1]}번입니다.`;
+        exam.questions[i].explanation = `공식 정답표(${row.subject}${row.bookType ? " " + row.bookType + "책형" : ""}) 기준 정답은 ${CIRCLED_NUMS[ans - 1]}번입니다.`;
       }
-      if (row.bookType && !exam.bookType) exam.bookType = row.bookType;
+      if (!exam.bookType && row.bookType) exam.bookType = row.bookType;
       exam.updatedAt = Date.now();
     }
 
@@ -2690,18 +2635,18 @@
       if (!matched.length) {
         const empty = document.createElement("div");
         empty.className = "p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500";
-        empty.textContent = "연도·과목명이 자동 일치하는 시험이 없습니다. 아래 전체 목록에서 원하는 과목을 직접 적용할 수 있습니다.";
+        empty.textContent = "자동 일치한 저장 시험이 없습니다. 아래 전체 목록에서 원하는 과목을 직접 적용할 수 있습니다.";
         els.answerAutoMatchList.appendChild(empty);
       } else {
         matched.forEach(({ exam, row }) => {
           const item = document.createElement("div");
-          item.className = "flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs";
+          item.className = "flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200";
           item.innerHTML = `
-            <div class="min-w-0">
-              <div class="font-bold text-emerald-950 truncate">${escapeHtml(exam.title)}</div>
-              <div class="text-[11px] text-emerald-700 mt-0.5">매칭: ${escapeHtml(row.rawSubject)}${row.bookType ? ` (${row.bookType}책형)` : ""} · ${row.answers.slice(0, 10).join("")}...</div>
+            <div class="text-xs">
+              <div class="font-bold text-emerald-950">${escapeHtml(exam.title)} ${exam.year ? `(${exam.year}년)` : ""}</div>
+              <div class="text-emerald-700 mt-0.5">→ ${escapeHtml(row.subject)}${row.bookType ? ` (${row.bookType}책형)` : ""} · ${row.answers.join("")}</div>
             </div>
-            <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold shrink-0">정확 일치</span>
+            <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold">정확 일치</span>
           `;
           els.answerAutoMatchList.appendChild(item);
         });
@@ -2713,21 +2658,21 @@
     function renderAnswerAllRowsList() {
       const q = (els.answerPdfSearchInput.value || "").trim().toLowerCase();
       els.answerPdfAllRows.innerHTML = "";
-      const filtered = parsedAnswerPdfRows.filter(r => !q || r.rawSubject.toLowerCase().includes(q) || r.subjectKey.toLowerCase().includes(q));
+      const filtered = parsedAnswerPdfRows.filter(r => !q || r.subject.toLowerCase().includes(q));
+
       filtered.forEach(row => {
         const div = document.createElement("div");
-        div.className = "flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs";
+        div.className = "flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200";
         div.innerHTML = `
-          <div class="min-w-0">
-            <span class="font-bold text-slate-800">${escapeHtml(row.rawSubject)}</span>
-            ${row.bookType ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">${row.bookType}</span>` : ""}
+          <div class="min-w-0 flex-1">
+            <div class="text-xs font-bold text-slate-800 truncate">${escapeHtml(row.subject)} ${row.bookType ? `<span class="text-amber-700">(${row.bookType}책형)</span>` : ""}</div>
             <div class="text-[11px] text-slate-500 code-font truncate">${row.answers.join(" ")}</div>
           </div>
-          <button type="button" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0">현재 시험에 적용</button>
+          <button type="button" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 shrink-0 transition">현재 시험에 적용</button>
         `;
         div.querySelector("button").addEventListener("click", async () => {
           if (!state.examId || !library.exams[state.examId]) {
-            showToast("먼저 문제 PDF를 불러와 주세요.", "info");
+            showToast("먼저 적용할 문제지 PDF를 불러와 주세요.", "info");
             return;
           }
           applyAnswerRowToExam(library.exams[state.examId], row);
@@ -2736,7 +2681,7 @@
           if (!els.resultContainer.classList.contains("hidden")) renderResults();
           await saveLibraryToIDB();
           triggerAutoSyncDebounced();
-          showToast(`「${state.examTitle}」에 ${row.rawSubject} 정답을 적용했습니다!`, "success");
+          showToast(`「${state.examTitle}」에 [${row.subject}] 정답을 적용했습니다!`, "success");
         });
         els.answerPdfAllRows.appendChild(div);
       });
@@ -2748,7 +2693,7 @@
       closeToolsMenu();
       try {
         showPdfProgress(true, "공식 정답표 PDF 분석 중...", file.name, 40);
-        const { rows, year } = await parseOfficialAnswerPdf(file);
+        const { rows, year } = await parseOfficialAnswerKeyPdf(file);
         showPdfProgress(false);
         if (!rows.length) {
           showToast("정답표 PDF에서 20문항 과목 행을 찾지 못했습니다.", "error");
@@ -2757,11 +2702,12 @@
         parsedAnswerPdfRows = rows;
         parsedAnswerPdfYear = year;
         els.answerPdfSearchInput.value = "";
+        els.matchSameYearOnlyCheckbox.checked = true;
         renderAnswerMatchModal();
         els.answerPdfMatchModal.classList.remove("hidden");
       } catch (err) {
         showPdfProgress(false);
-        showToast(`정답표 PDF 읽기 오류: ${err.message}`, "error");
+        showToast(`정답표 PDF 분석 실패: ${err.message}`, "error");
       } finally {
         e.target.value = "";
       }
@@ -2772,11 +2718,11 @@
     // =========================================================================
     function openAnswerModal() {
       if (!state.examId || state.questions.length === 0) {
-        showToast("먼저 문제 PDF를 불러와 주세요.", "info");
+        showToast("먼저 문제지 PDF를 불러와 주세요.", "info");
         return;
       }
-      els.bulkAnswerInput.value = state.questions.map(q => q.answer).join("");
       renderAnswerModalGrid();
+      els.bulkAnswerInput.value = state.questions.map(q => q.answer).join("");
       els.answerModal.classList.remove("hidden");
     }
 
@@ -2793,24 +2739,24 @@
       state.questions.forEach(q => {
         const row = document.createElement("div");
         row.className = "flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50/70";
-        row.innerHTML = `<span class="text-xs font-bold text-slate-700 w-7 shrink-0">${q.num}번</span>`;
+        row.innerHTML = `<span class="text-xs font-bold text-slate-700 w-8 shrink-0">${q.num}번</span>`;
         const grp = document.createElement("div");
         grp.className = "flex items-center gap-1";
         [1, 2, 3, 4].forEach(c => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = q.answer === c
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = q.answer === c
             ? "w-6 h-6 rounded-md text-xs font-bold bg-emerald-600 text-white"
             : "w-6 h-6 rounded-md text-xs font-semibold bg-white text-slate-600 border border-slate-200 hover:bg-emerald-50";
-          b.textContent = String(c);
-          b.addEventListener("click", () => {
+          btn.textContent = String(c);
+          btn.addEventListener("click", () => {
             q.answer = c;
             q.answerMatched = true;
             q.explanation = `정답표 기준 정답은 ${CIRCLED_NUMS[c - 1]}번입니다.`;
             els.bulkAnswerInput.value = state.questions.map(x => x.answer).join("");
             renderAnswerModalGrid();
           });
-          grp.appendChild(b);
+          grp.appendChild(btn);
         });
         row.appendChild(grp);
         els.modalAnswerGrid.appendChild(row);
@@ -2818,7 +2764,7 @@
     }
 
     // =========================================================================
-    // GitHub Gist 클라우드 동기화 (과목별 분할 저장 + 용량 최적화)
+    // GitHub Gist 클라우드 동기화 (과목별 분할 저장 + 자동 압축 + 초경량 모드)
     // =========================================================================
     const GIST_EXAM_PREFIX = "gmw_exam_";
     let autoSyncTimer = null;
@@ -2831,6 +2777,11 @@
       return urlMatch ? urlMatch[1] : s.replace(/^\/+|\/+$/g, "");
     }
 
+    function formatByteSize(bytes) {
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)}MB`;
+      return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+    }
+
     function buildGistErrorMessage(errObj, status) {
       const base = errObj?.message || `HTTP ${status}`;
       if (Array.isArray(errObj?.errors) && errObj.errors.length > 0) {
@@ -2840,32 +2791,118 @@
       return base;
     }
 
-    // Gist 업로드용 경량화: 중복 저장된 fullQuestionCropUrls 제거로 용량 약 50% 절감
-    function prepareExamForGist(exam) {
+    // Gist 업로드 전 이미지 자동 재압축 (WebP 우선, 미지원 시 JPEG 폴백 → 용량 70~80% 절감)
+    function compressImageForGist(dataUrl, maxWidth = 740, quality = 0.58) {
+      return new Promise(resolve => {
+        if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) {
+          resolve(dataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const scale = img.width > maxWidth ? (maxWidth / img.width) : 1;
+            const w = Math.max(10, Math.round(img.width * scale));
+            const h = Math.max(10, Math.round(img.height * scale));
+            const c = document.createElement("canvas");
+            c.width = w;
+            c.height = h;
+            const ctx = c.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+
+            let out = c.toDataURL("image/webp", quality);
+            if (!out.startsWith("data:image/webp")) {
+              out = c.toDataURL("image/jpeg", Math.min(0.65, quality + 0.05));
+            }
+            resolve(out.length < dataUrl.length ? out : dataUrl);
+          } catch (_) {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+    }
+
+    // Gist 업로드용 과목 데이터 직렬화 (이미지 재압축 + 공통 지문 중복 제거 / 초경량 모드 지원)
+    async function prepareExamForGist(exam, includeImages = true) {
+      if (!includeImages) {
+        return {
+          ...exam,
+          imagesOmitted: true,
+          questions: (exam.questions || []).map(q => {
+            const copy = { ...q };
+            delete copy.fullQuestionCropUrl;
+            delete copy.fullQuestionCropUrls;
+            delete copy.sharedPassageUrl;
+            return copy;
+          })
+        };
+      }
+
+      const sharedPassages = {};
+      const passageKeyByRaw = new Map();
+      const compressedQuestions = [];
+
+      for (const q of (exam.questions || [])) {
+        const copy = { ...q };
+        delete copy.fullQuestionCropUrls;
+
+        if (copy.fullQuestionCropUrl) {
+          copy.fullQuestionCropUrl = await compressImageForGist(copy.fullQuestionCropUrl, 740, 0.58);
+        }
+        if (copy.sharedPassageUrl) {
+          let key = passageKeyByRaw.get(copy.sharedPassageUrl);
+          if (!key) {
+            key = `p${passageKeyByRaw.size}`;
+            passageKeyByRaw.set(copy.sharedPassageUrl, key);
+            sharedPassages[key] = await compressImageForGist(copy.sharedPassageUrl, 740, 0.58);
+          }
+          copy.sharedPassageKey = key;
+          delete copy.sharedPassageUrl;
+        }
+        compressedQuestions.push(copy);
+      }
+
       return {
         ...exam,
-        questions: (exam.questions || []).map(q => {
-          const copy = { ...q };
-          if (
-            Array.isArray(copy.fullQuestionCropUrls) &&
-            copy.fullQuestionCropUrls.length === 1 &&
-            copy.fullQuestionCropUrls[0] === copy.fullQuestionCropUrl
-          ) {
-            delete copy.fullQuestionCropUrls;
-          }
-          return copy;
-        })
+        imagesOmitted: false,
+        sharedPassages,
+        questions: compressedQuestions
       };
     }
 
-    function restoreExamFromGist(exam) {
+    function restoreExamFromGist(exam, localExam = null) {
       if (!exam || !Array.isArray(exam.questions)) return exam;
       if (!exam.year) exam.year = extractExamYear(exam.title || "");
+
+      const localQByNum = new Map();
+      if (localExam && Array.isArray(localExam.questions)) {
+        localExam.questions.forEach(lq => localQByNum.set(lq.num, lq));
+      }
+
+      const sharedMap = exam.sharedPassages || {};
       exam.questions.forEach(q => {
+        if (q.sharedPassageKey && sharedMap[q.sharedPassageKey]) {
+          q.sharedPassageUrl = sharedMap[q.sharedPassageKey];
+          delete q.sharedPassageKey;
+        }
+        // 초경량 복원 시 로컬에 이미 있던 문제 이미지는 유지
+        if (exam.imagesOmitted) {
+          const lq = localQByNum.get(q.num);
+          if (lq) {
+            if (!q.fullQuestionCropUrl && lq.fullQuestionCropUrl) q.fullQuestionCropUrl = lq.fullQuestionCropUrl;
+            if (!q.sharedPassageUrl && lq.sharedPassageUrl) q.sharedPassageUrl = lq.sharedPassageUrl;
+          }
+        }
         if ((!Array.isArray(q.fullQuestionCropUrls) || q.fullQuestionCropUrls.length === 0) && q.fullQuestionCropUrl) {
           q.fullQuestionCropUrls = [q.fullQuestionCropUrl];
         }
       });
+      delete exam.sharedPassages;
+      delete exam.imagesOmitted;
       return exam;
     }
 
@@ -2902,15 +2939,17 @@
         if (!silent) showToast("GitHub Token을 먼저 입력해 주세요.", "error");
         return false;
       }
+      let currentStage = "매니페스트";
       try {
         els.syncModalStatus.textContent = "Gist 업로드 준비 중...";
         await saveLibraryToIDB();
 
         let gistId = normalizeGistId(syncConfig.gistId);
+        const includeImages = syncConfig.includeImages !== false;
         const examEntries = Object.entries(library.exams || {});
         const currentExamIds = new Set(examEntries.map(([id]) => id));
 
-        // 기존 Gist가 있으면 현재 파일 목록 조회(누락된 과목 및 삭제된 과목 정리용)
+        // 기존 Gist가 있으면 현재 파일 목록 조회
         let remoteFileNames = new Set();
         if (gistId && !silent) {
           const checkRes = await fetch(`https://api.github.com/gists/${gistId}`, {
@@ -2924,8 +2963,9 @@
 
         // 1단계: 매니페스트(메타데이터) 파일 저장 (새 Gist면 여기서 생성)
         const manifest = {
-          version: 2,
+          version: 3,
           splitFiles: true,
+          includeImages,
           activeExamId: library.activeExamId,
           updatedAt: library.updatedAt,
           examIds: [...currentExamIds]
@@ -2950,21 +2990,25 @@
           saveSyncConfig();
         }
 
-        // 2단계: 업로드할 과목 선별 (자동 동기화는 변경된 과목만, 수동 백업은 변경·누락 과목 전체)
+        // 2단계: 업로드할 과목 선별
         const targets = examEntries.filter(([id, ex]) => {
           const fname = `${GIST_EXAM_PREFIX}${id}.json`;
-          const ver = ex.updatedAt || 0;
+          const verKey = `${ex.updatedAt || 0}_${includeImages ? "img" : "lite"}`;
           if (!silent && remoteFileNames.size > 0 && !remoteFileNames.has(fname)) return true;
-          return syncedExamVersions[id] !== ver;
+          return syncedExamVersions[id] !== verKey;
         });
 
         for (let i = 0; i < targets.length; i++) {
           const [id, ex] = targets[i];
           const fname = `${GIST_EXAM_PREFIX}${id}.json`;
-          els.syncModalStatus.textContent = `Gist 업로드 중 (${i + 1}/${targets.length}: ${ex.title})...`;
-          const payload = JSON.stringify(prepareExamForGist(ex));
+          els.syncModalStatus.textContent = `압축 및 업로드 중 (${i + 1}/${targets.length}: ${ex.title})...`;
+          const prepared = await prepareExamForGist(ex, includeImages);
+          const payload = JSON.stringify(prepared);
+          const sizeLabel = formatByteSize(payload.length);
+          currentStage = `${ex.title} (${sizeLabel})`;
+          els.syncModalStatus.textContent = `Gist 전송 중 (${i + 1}/${targets.length}: ${currentStage})...`;
           await patchGistFiles(token, gistId, { [fname]: { content: payload } });
-          syncedExamVersions[id] = ex.updatedAt || 0;
+          syncedExamVersions[id] = `${ex.updatedAt || 0}_${includeImages ? "img" : "lite"}`;
         }
 
         syncConfig.gistId = gistId;
@@ -2972,12 +3016,16 @@
         saveSyncConfig();
         els.gistIdInput.value = gistId;
         updateHeaderStatusIndicators();
-        els.syncModalStatus.textContent = `동기화 완료 (${syncConfig.lastSyncedAt} · ${examEntries.length}과목 분할 저장)`;
+        els.syncModalStatus.textContent = `동기화 완료 (${syncConfig.lastSyncedAt} · ${examEntries.length}과목 · ${includeImages ? "압축 이미지 포함" : "초경량 모드"})`;
         if (!silent) showToast(`GitHub Gist 백업 완료! (${targets.length}개 과목 반영)`, "success");
         return true;
       } catch (err) {
-        els.syncModalStatus.textContent = `업로드 실패 (${err.message})`;
-        if (!silent) showToast(`Gist 업로드 실패: ${err.message}`, "error");
+        const isValidation = /Validation Failed|422/i.test(err.message);
+        const hint = isValidation
+          ? "\n💡 팁: 기존 Gist 용량이 가득 찼거나 한능검 Gist와 합쳐져 한도를 초과했을 수 있습니다. [Gist ID] 칸을 비워 9급 전용 새 Gist를 생성하거나, 위 [문제 이미지 포함 백업] 체크를 끄고 시도해 보세요."
+          : "";
+        els.syncModalStatus.textContent = `업로드 실패 [${currentStage}]: ${err.message}${hint}`;
+        if (!silent) showToast(`Gist 업로드 실패 [${currentStage}]: ${err.message}`, "error");
         return false;
       }
     }
@@ -3023,14 +3071,15 @@
             const [fname, fObj] = examFileEntries[i];
             els.syncModalStatus.textContent = `Gist 복원 중 (${i + 1}/${examFileEntries.length})...`;
             try {
-              const rExam = restoreExamFromGist(JSON.parse(await fetchGistFileText(fObj)));
-              const id = rExam.id || fname.slice(GIST_EXAM_PREFIX.length, -5);
+              const parsed = JSON.parse(await fetchGistFileText(fObj));
+              const id = parsed.id || fname.slice(GIST_EXAM_PREFIX.length, -5);
+              const lExam = merged[id] || null;
+              const rExam = restoreExamFromGist(parsed, lExam);
               rExam.id = id;
-              const lExam = merged[id];
               if (!lExam || (rExam.updatedAt || 0) >= (lExam.updatedAt || 0)) {
                 merged[id] = rExam;
               }
-              syncedExamVersions[id] = rExam.updatedAt || 0;
+              syncedExamVersions[id] = `${rExam.updatedAt || 0}_${remote.includeImages === false ? "lite" : "img"}`;
             } catch (parseErr) {
               console.warn(`분할 파일(${fname}) 복원 생략:`, parseErr);
             }
@@ -3038,8 +3087,8 @@
         } else if (remote && remote.exams) {
           // 구버전 단일 파일 하위 호환
           for (const [id, rExam] of Object.entries(remote.exams)) {
-            restoreExamFromGist(rExam);
-            const lExam = merged[id];
+            const lExam = merged[id] || null;
+            restoreExamFromGist(rExam, lExam);
             if (!lExam || (rExam.updatedAt || 0) >= (lExam.updatedAt || 0)) merged[id] = rExam;
           }
         } else {
@@ -3072,6 +3121,7 @@
       els.gistTokenInput.value = syncConfig.token || "";
       els.gistIdInput.value = syncConfig.gistId || "";
       els.autoSyncCheckbox.checked = Boolean(syncConfig.autoSync);
+      els.syncIncludeImagesCheckbox.checked = syncConfig.includeImages !== false;
       els.syncModal.classList.remove("hidden");
     }
     function closeSyncModal() { els.syncModal.classList.add("hidden"); }
@@ -3665,6 +3715,7 @@ ${q.sharedInstructionText ? `[공통 지시문] ${q.sharedInstructionText}\n` : 
       syncConfig.token = (els.gistTokenInput.value || "").trim();
       syncConfig.gistId = (els.gistIdInput.value || "").trim();
       syncConfig.autoSync = Boolean(els.autoSyncCheckbox.checked);
+      syncConfig.includeImages = Boolean(els.syncIncludeImagesCheckbox.checked);
       saveSyncConfig();
       updateHeaderStatusIndicators();
       showToast("동기화 설정이 저장되었습니다.", "success");
@@ -3673,6 +3724,7 @@ ${q.sharedInstructionText ? `[공통 지시문] ${q.sharedInstructionText}\n` : 
       syncConfig.token = (els.gistTokenInput.value || "").trim();
       syncConfig.gistId = (els.gistIdInput.value || "").trim();
       syncConfig.autoSync = Boolean(els.autoSyncCheckbox.checked);
+      syncConfig.includeImages = Boolean(els.syncIncludeImagesCheckbox.checked);
       saveSyncConfig();
       await pushToGitHubGist(false);
     });
@@ -3680,6 +3732,7 @@ ${q.sharedInstructionText ? `[공통 지시문] ${q.sharedInstructionText}\n` : 
       syncConfig.token = (els.gistTokenInput.value || "").trim();
       syncConfig.gistId = (els.gistIdInput.value || "").trim();
       syncConfig.autoSync = Boolean(els.autoSyncCheckbox.checked);
+      syncConfig.includeImages = Boolean(els.syncIncludeImagesCheckbox.checked);
       saveSyncConfig();
       await pullFromGitHubGist(false);
     });
