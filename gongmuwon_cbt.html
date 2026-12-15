@@ -149,8 +149,7 @@
         </button>
       </div>
     </div>
-
-    <!-- 서브 바 1: 시험 선택 · 삭제 · 연도 필터 · 정렬 · 연습/실전 토글 -->
+    <!-- 서브 바 1: 시험 선택 · 삭제 · 정렬 · 연습/실전 토글 -->
     <div class="bg-slate-50/90 border-t border-slate-200/80">
       <div class="max-w-5xl mx-auto px-3 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div class="flex items-center gap-1.5 min-w-0 w-full sm:w-auto sm:flex-1">
@@ -165,10 +164,6 @@
         </div>
 
         <div class="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
-          <select id="year-filter-select" title="연도별 필터" class="bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold text-sky-800 focus:outline-none focus:border-emerald-500 shrink-0">
-            <option value="all">전체 연도</option>
-          </select>
-
           <select id="exam-sort-select" title="목록 정렬" class="flex-1 sm:flex-none min-w-0 bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-600 focus:outline-none focus:border-emerald-500">
             <option value="year_desc">↕ 연도 최신순</option>
             <option value="recent">↕ 최근 사용순</option>
@@ -184,7 +179,12 @@
         </div>
       </div>
 
-      <!-- 서브 바 2: 과목 빠른 전환 & 오답 필터 슬라이더 -->
+      <!-- 서브 바 2: 연도 선택 버튼 탭 (26년 · 25년 등 클릭 시 아래에 해당 연도 과목 표시) -->
+      <div id="year-tabs-wrap" class="hidden max-w-5xl mx-auto px-3 sm:px-6 pb-1.5">
+        <div id="year-filter-tabs" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"></div>
+      </div>
+
+      <!-- 서브 바 3: 선택된 연도의 과목 빠른 전환 & 오답 필터 슬라이더 -->
       <div class="max-w-5xl mx-auto px-3 sm:px-6 pb-2">
         <div class="relative flex items-center">
           <button id="filter-scroll-left-btn" type="button" class="hidden absolute left-0 z-10 w-7 h-7 rounded-full bg-white/95 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border border-slate-300 shadow-xs flex items-center justify-center text-sm font-bold transition">‹</button>
@@ -989,7 +989,8 @@
       deleteExamBtn: document.getElementById("delete-exam-btn"),
       examSwitcher: document.getElementById("exam-switcher"),
       inlineDeleteExamBtn: document.getElementById("inline-delete-exam-btn"),
-      yearFilterSelect: document.getElementById("year-filter-select"),
+      yearTabsWrap: document.getElementById("year-tabs-wrap"),
+      yearFilterTabs: document.getElementById("year-filter-tabs"),
       examSortSelect: document.getElementById("exam-sort-select"),
       modePracticeBtn: document.getElementById("mode-practice-btn"),
       modeExamBtn: document.getElementById("mode-exam-btn"),
@@ -1285,7 +1286,11 @@
     function getSortedExamList(applyYearFilter = false) {
       let list = Object.values(library.exams || {});
       if (applyYearFilter && state.activeYearFilter !== "all") {
-        list = list.filter(ex => (ex.year || "") === state.activeYearFilter);
+        if (state.activeYearFilter === "etc") {
+          list = list.filter(ex => !ex.year);
+        } else {
+          list = list.filter(ex => (ex.year || "") === state.activeYearFilter);
+        }
       }
       return list.sort((a, b) => {
         if (examSortMode === "year_desc") {
@@ -1345,26 +1350,62 @@
     // =========================================================================
     // UI 렌더링
     // =========================================================================
-    function renderYearFilterOptions() {
-      const allExams = Object.values(library.exams || {});
-      const years = [...new Set(allExams.map(ex => ex.year).filter(Boolean))].sort((a, b) => Number(b) - Number(a));
-      els.yearFilterSelect.innerHTML = `<option value="all">전체 연도 (${allExams.length})</option>`;
-      years.forEach(y => {
-        const cnt = allExams.filter(ex => ex.year === y).length;
-        const opt = document.createElement("option");
-        opt.value = y;
-        opt.textContent = `${y}년 (${cnt})`;
-        if (state.activeYearFilter === y) opt.selected = true;
-        els.yearFilterSelect.appendChild(opt);
-      });
-      if (state.activeYearFilter !== "all" && !years.includes(state.activeYearFilter)) {
-        state.activeYearFilter = "all";
-        els.yearFilterSelect.value = "all";
+    function selectYearFilter(yearKey) {
+      state.activeYearFilter = yearKey;
+      const filtered = getSortedExamList(true);
+      if (filtered.length > 0 && !filtered.some(ex => ex.id === state.examId)) {
+        activateExam(filtered[0].id, false);
+      } else {
+        renderExamSwitcher();
+        renderSubjectFilterTabs();
       }
     }
 
+    function renderYearFilterTabs() {
+      const allExams = Object.values(library.exams || {});
+      if (allExams.length === 0) {
+        els.yearTabsWrap.classList.add("hidden");
+        els.yearFilterTabs.innerHTML = "";
+        return;
+      }
+
+      const years = [...new Set(allExams.map(ex => ex.year).filter(Boolean))].sort((a, b) => Number(b) - Number(a));
+      const etcCount = allExams.filter(ex => !ex.year).length;
+
+      if (state.activeYearFilter !== "all") {
+        const validKeys = new Set([...years, ...(etcCount > 0 ? ["etc"] : [])]);
+        if (!validKeys.has(state.activeYearFilter)) {
+          state.activeYearFilter = "all";
+        }
+      }
+
+      els.yearTabsWrap.classList.remove("hidden");
+      els.yearFilterTabs.innerHTML = "";
+
+      const tabItems = [{ key: "all", label: `전체 (${allExams.length})` }];
+      years.forEach(y => {
+        const cnt = allExams.filter(ex => ex.year === y).length;
+        tabItems.push({ key: y, label: `${y.slice(-2)}년 (${cnt})` });
+      });
+      if (etcCount > 0) {
+        tabItems.push({ key: "etc", label: `기타 (${etcCount})` });
+      }
+
+      tabItems.forEach(item => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const active = state.activeYearFilter === item.key;
+        btn.className = active
+          ? "shrink-0 px-3 py-1 rounded-lg text-xs font-extrabold bg-sky-600 text-white shadow-2xs transition"
+          : "shrink-0 px-3 py-1 rounded-lg text-xs font-bold bg-white hover:bg-sky-50 text-sky-900 border border-sky-200 transition";
+        btn.textContent = item.label;
+        btn.addEventListener("click", () => selectYearFilter(item.key));
+        els.yearFilterTabs.appendChild(btn);
+      });
+    }
+
     function renderExamSwitcher() {
-      renderYearFilterOptions();
+      renderYearFilterTabs();
       els.examSwitcher.innerHTML = "";
       els.examSortSelect.value = examSortMode;
       const list = getSortedExamList(true);
@@ -1469,7 +1510,8 @@
         const btn = document.createElement("button");
         btn.type = "button";
         const active = ex.id === state.examId;
-        const yearTag = ex.year ? `${ex.year.slice(-2)} ` : "";
+        const showYearTag = state.activeYearFilter === "all" && ex.year;
+        const yearTag = showYearTag ? `${ex.year.slice(-2)}년 ` : "";
         const label = `${yearTag}${ex.subject || ex.title}${ex.bookType ? " (" + ex.bookType + ")" : ""}`;
         btn.className = active
           ? "shrink-0 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-2xs transition"
@@ -2602,6 +2644,12 @@
 
         showPdfProgress(false);
         if (lastNewId) {
+          const uploadedYear = library.exams[lastNewId]?.year || "";
+          if (uploadedYear) {
+            state.activeYearFilter = uploadedYear;
+          } else {
+            state.activeYearFilter = "all";
+          }
           activateExam(lastNewId, true);
           triggerAutoSyncDebounced();
           showToast(`총 ${successCount}개 문제지 PDF 불러오기 완료! [도구 → 공식 정답표 PDF 불러오기]로 정답을 매칭하세요.`, "success");
@@ -3468,16 +3516,6 @@ ${q.sharedInstructionText ? `[공통 지시문] ${q.sharedInstructionText}\n` : 
     });
 
     els.examSwitcher.addEventListener("change", e => { if (e.target.value) activateExam(e.target.value, true); });
-    els.yearFilterSelect.addEventListener("change", e => {
-      state.activeYearFilter = e.target.value;
-      const filtered = getSortedExamList(true);
-      if (filtered.length > 0 && !filtered.some(ex => ex.id === state.examId)) {
-        activateExam(filtered[0].id, false);
-      } else {
-        renderExamSwitcher();
-        renderSubjectFilterTabs();
-      }
-    });
     els.examSortSelect.addEventListener("change", e => {
       examSortMode = e.target.value;
       try { localStorage.setItem(SORT_STORAGE_KEY, examSortMode); } catch (_) {}
